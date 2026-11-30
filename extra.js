@@ -3,6 +3,7 @@
    будильник, медитация и традиции, быстрый цветной код, передача и чат светом. */
 
 /* ===== отступы под Dynamic Island / вырез ===== */
+let scrInfo = () => '';
 (function safeArea() {
   const p = document.createElement('div');
   p.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
@@ -16,8 +17,31 @@
     if (isIOS && standalone && port && top < 20) top = 50;
     if (isIOS && standalone && !port && left < 20 && right < 20) left = right = 44;
     root.setProperty('--st', top + 'px'); root.setProperty('--sl', left + 'px'); root.setProperty('--sr', right + 'px');
+    // настоящая высота экрана: страница должна быть не ниже, иначе iOS 26 оставляет пустоту под нижней панелью
+    const app = isIOS && standalone && Math.min(screen.width, screen.height) < 600, scr = port ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    document.documentElement.classList.toggle('app', app); if (app) root.setProperty('--scr', scr + 'px'); else root.removeProperty('--scr');
+    scrInfo = () => {
+      const b = fix.getBoundingClientRect().height, gap = Math.round(scr - b);
+      return `Экран ${screen.width}×${screen.height} · окно ${innerWidth}×${innerHeight} · вырезы ${num('paddingTop')}/${num('paddingBottom')} · ${standalone ? 'приложение' : 'браузер'}`
+        + (app ? (gap > 4 ? ` · до низа не хватает ${gap} px` : ' · до самого низа ✓') : '');
+    };
   };
-  upd(); addEventListener('resize', upd); addEventListener('orientationchange', () => setTimeout(upd, 350));
+  // закреплённая полоска от верха до низа показывает, где телефон считает край экрана
+  const fix = document.createElement('div'); fix.style.cssText = 'position:fixed;top:0;bottom:0;left:0;width:0;visibility:hidden;pointer-events:none'; document.body.appendChild(fix);
+  const soon = () => { upd(); setTimeout(upd, 350); setTimeout(upd, 1200); };
+  soon(); addEventListener('resize', upd); addEventListener('orientationchange', soon); addEventListener('pageshow', soon);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') soon(); });
+  // клавиатура iPhone могла сдвинуть страницу — возвращаем на место
+  addEventListener('focusout', () => setTimeout(() => { if (scrollY && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) scrollTo(0, 0); }, 120));
+})();
+/* отступ под подписями нижней панели — можно подвинуть самому */
+(() => {
+  const inp = $('#npIn'), root = document.documentElement.style, show = () => { const v = S.get('navPad', null); $('#npV').textContent = v === null ? 'авто' : v + ' px'; if (v === null) root.removeProperty('--np'); else root.setProperty('--np', v + 'px'); };
+  const auto = () => Math.round(parseFloat(getComputedStyle(document.querySelector('nav')).paddingBottom) || 5);
+  show(); inp.value = S.get('navPad', null) ?? auto();
+  inp.addEventListener('input', () => { S.set('navPad', +inp.value); show(); });
+  $('#npAuto').onclick = () => { S.set('navPad', null); show(); inp.value = auto(); };
+  document.querySelector('nav button[data-tab="more"]').addEventListener('click', () => { $('#scrInfo').textContent = scrInfo(); if (S.get('navPad', null) === null) inp.value = auto(); });
 })();
 
 /* ===== диалог ===== */

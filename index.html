@@ -176,12 +176,18 @@
         <p id="torchInfo"></p>
       </div>
       <div class="card">
+        <h3>📐 Нижняя панель</h3>
+        <label class="row"><span>Отступ снизу: <b id="npV">авто</b></span><button class="k" id="npAuto" type="button">Сбросить</button></label>
+        <input type="range" id="npIn" min="0" max="40" step="1" aria-label="Отступ снизу">
+        <p class="dim" id="scrInfo"></p>
+      </div>
+      <div class="card">
         <h3>📲 Установка на экран «Домой»</h3>
         <p><b>iPhone (Safari):</b> кнопка «Поделиться» <span class="k">⬆︎</span> → «На экран „Домой“» → «Добавить».</p>
         <p><b>Android (Chrome):</b> меню <span class="k">⋮</span> → «Добавить на главный экран» / «Установить приложение».</p>
         <p id="installState" class="dim"></p>
       </div>
-      <p class="dim center">Light Live · работает офлайн</p>
+      <p class="dim center">Light Live v8 · работает офлайн</p>
     </div>
   </section>
 </main>
@@ -197,7 +203,8 @@
 <!-- Полноэкранная сцена света -->
 <div id="stage" hidden><div id="stageRot">
   <div id="glow"></div>
-  <div id="ticker"><canvas id="tickerCv"></canvas></div>
+  <div id="ticker"><div id="tkRot"><div id="tkZoom"></div></div></div>
+  <div id="tkFps" hidden></div>
   <div id="stageLabel"></div>
   <div id="bubble"><div class="bar"><div id="bubbleFill"></div></div><span id="bubbleTxt"></span></div>
   <div class="stage-ui">
