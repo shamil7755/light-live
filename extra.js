@@ -325,15 +325,22 @@ window.ColorRx = {
   cls: 'K', cand: null, candN: 0, candT: 0, tSeg: 0, syms: null,
   feed(t, val, rgb, lo, range) {
     let c = 'K';
+    // во время сообщения нет тёмных пауз, окно в 5 с «забывает» чёрный — держим уровень, замеченный перед началом
+    if (this.cls !== 'K' && this.r0) { lo = this.lo0; range = this.r0; }
     if (range >= 25 && val > lo + range * .4) {
       const [r, g, b] = rgb, mx = Math.max(r, g, b), mn = Math.min(r, g, b);
       c = mn / mx > .6 ? 'W' : r >= g && r >= b ? 'R' : g >= b ? 'G' : 'B';
     }
-    if (c === this.cls) { this.cand = null; return; }
+    if (c === this.cls) {
+      this.cand = null;
+      if (c !== 'K' && t - this.tSeg > 2500) { this.syms = null; this.r0 = 0; } // просто ровный свет, не передача
+      return;
+    }
     if (this.cand !== c) { this.cand = c; this.candT = t; this.candN = 0; }
     if (++this.candN < 2) return;
     const prev = this.cls, d = this.candT - this.tSeg;
     this.cls = c; this.tSeg = this.candT; this.cand = null;
+    if (prev === 'K') { this.lo0 = lo; this.r0 = range; }
     if (this.syms && prev !== 'K') this.syms.push(CC_CLS.indexOf(prev));
     if (!this.syms && prev === 'W' && d >= 280 && c !== 'K') this.syms = [];
     if (c === 'K' && this.syms) {
