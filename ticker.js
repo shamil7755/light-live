@@ -1,8 +1,8 @@
 'use strict';
 /* Light Live — бегущая строка.
-   На экране один холст размером с экран. Видимый кусок строки собирается из узких плиток (256 точек),
-   которые готовятся заранее, ещё за краем экрана. Раньше по экрану двигался один слой шириной во весь текст
-   (до 34 000 точек) — видеочип телефона такой не держит и выбрасывает буквы посреди экрана. */
+   Строка разрезана на узкие плитки (256 точек). Каждая рисуется один раз, заранее, ещё за краем экрана, и становится
+   отдельным слоем; полосу из плиток двигает системная анимация, то есть видеочип, а не страница: сколько кадров умеет
+   экран, столько и будет. В работе только плитки рядом с экраном, поэтому ни память, ни длина текста не мешают. */
 
 /* ===== шрифты (лежат в папке fonts, работают без интернета) ===== */
 const TK_FONTS = [
@@ -19,6 +19,7 @@ const TK_FONT_IDS = TK_FONTS.flatMap(g => g[1].map(f => f[0]));
 })();
 const TK_REF = 200; // эталонный кегль: вся разметка в нём, на экран — масштабом
 const TK_TW = 256;  // ширина плитки в точках экрана
+const TK_BL = 2;    // нахлёст на соседей: слои стоят на дробных точках, без нахлёста на стыке была бы видна линия
 const tkFamily = id => (id === 'sys' ? '' : `"LL ${id}", `) + 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 const tkFontCss = id => `900 ${TK_REF}px ${tkFamily(id)}`;
 const tkLoad = (id, text) => id === 'sys' ? Promise.resolve() : document.fonts.load(tkFontCss(id), text || 'Аб').catch(() => {});
@@ -56,7 +57,7 @@ function tkShadow(o, F) {
     default: return [];
   }
 }
-const TK_DEF = { font: 'sys', size: 1, wide: 1, fit: true, upper: true, outline: 'none', olW: 1, olColor: '#ff1a1a', shadow: 'glow', shW: 1, shColor: '#ffd23f', color: '#ffd23f', bg: '#000000', dir: 'left', loop: 'out', pos: 'auto' };
+const TK_DEF = { font: 'sys', size: 1, wide: 1, fit: true, upper: true, outline: 'none', olW: 1, olColor: '#ff1a1a', shadow: 'glow', shW: 1, shColor: '#ffd23f', color: '#ffd23f', bg: '#000000', dir: 'left', loop: 'out', pos: 'auto', hz: 'max', fps: false };
 cfg.ticker = { ...TK_DEF, ...S.get('ticker', {}) };
 if (!TK_FONT_IDS.includes(cfg.ticker.font)) cfg.ticker.font = 'sys';
 const TK_STYLES = [
@@ -112,59 +113,52 @@ const tkInk = (() => {
   };
 })();
 
-/* ===== рисование ===== */
+/* ===== рисование плиток ===== */
 class TickerView {
   constructor(cv) {
-    this.cv = cv; this.x = cv.getContext('2d', { alpha: false });
-    this.tiles = new Map(); this.pool = []; this.scr = new Map(); this.c = null; this.live = 1; this.o = null; this.speed = 1;
+    this.cv = cv; this.x = cv ? cv.getContext('2d', { alpha: false }) : null;
+    this.tiles = new Map(); this.pool = []; this.scr = new Map(); this.lay = new Map(); this.c = null; this.o = null;
   }
   /* разметка под размер экрана: wCss×hCss — размер в обычных пикселях */
   layout(o, raw, wCss, hCss) {
     const dpr = Math.min(window.devicePixelRatio || 1, 3), s = Math.min(dpr, Math.max(1.6, Math.sqrt(2.1e6 / Math.max(1, wCss * hCss)))); // огромным буквам тройная плотность не нужна, а память телефона бережём
     const PW = Math.max(2, Math.round(wCss * s)), PH = Math.max(2, Math.round(hCss * s));
-    if (this.cv.width !== PW || this.cv.height !== PH) { this.cv.width = PW; this.cv.height = PH; }
-    const text = tkText(raw, o), p = tkProbe, oldTw = this.tw, sameText = this.o && this.text === text && this.o.font === o.font;
+    if (this.cv && (this.cv.width !== PW || this.cv.height !== PH)) { this.cv.width = PW; this.cv.height = PH; }
+    const text = tkText(raw, o), p = tkProbe, parts = tkSplit(text);
     p.font = tkFontCss(o.font); p.textBaseline = 'alphabetic'; p.textAlign = 'left';
-    const m = p.measureText(text), parts = tkSplit(text);
-    const { asc, desc, widest } = tkInk(o.font, text);
-    const ow = tkOut(o.outline)[2] * TK_REF * o.olW;
-    const inkH = asc + desc + 2 * ow, k = PH * o.size / inkH;
+    const m = p.measureText(text), { asc, desc, widest } = tkInk(o.font, text), R = TK_REF;
+    const ow = tkOut(o.outline)[2] * R * o.olW, inkH = asc + desc + 2 * ow, k = PH * o.size / inkH;
     let kx = k * o.wide;
     if (o.fit) kx = Math.min(kx, Math.max(.16 * k, (.95 * PW - 2 * ow * k) / widest)); // самая широкая буква целиком на экране
-    Object.assign(this, { o: { ...o }, text, PW, PH, k, kx, ow, tw: m.width, base: (PH - inkH * k) / 2 + (asc + ow) * k, live: 1 });
-    // тени и запас вокруг текста
-    this.ops = tkShadow(o, TK_REF * k); this.SH = Math.ceil(PH / 256) * 256; this.lay = new Map();
-    let ext = 0;
+    Object.assign(this, { o: { ...o }, text, PW, PH, k, kx, ow, tw: m.width, base: (PH - inkH * k) / 2 + (asc + ow) * k });
+    // тени: у каждой свой масштаб слоя (z) и запас по краям (mx)
+    this.ops = tkShadow(o, R * k); this.SH = Math.ceil(PH / 256) * 256; this.lay = new Map();
+    let ext = 0, smin = 1e9, bx = 0;
     for (const q of this.ops) {
       q.dx = Math.round(q.dx || 0); q.dy = Math.round(q.dy || 0);
       const e = q.t === 'blur' ? 3 * q.s + Math.max(Math.abs(q.dx), Math.abs(q.dy)) : q.t === 'ext' ? q.n : Math.abs(q.dx);
-      // размытие — на сетке, кратной 256 (иначе на стыках плиток были бы полосы), и в уменьшенном масштабе (в 4–16 раз меньше памяти)
-      q.z = q.t === 'blur' ? (q.s > 14 ? 4 : q.s > 7 ? 2 : 1) : q.t === 'ext' && q.n > 200 ? 2 : 1;
-      q.mx = q.t === 'blur' ? Math.ceil((e + 8) / 256) * 256 : Math.ceil(e / 2 + 2) * 2;
+      if (q.t === 'blur') { smin = Math.min(smin, q.s); bx = Math.max(bx, e); } else q.mx = Math.ceil(e / 2 + 2) * 2;
+      q.z = q.t === 'ext' && q.n > 200 ? 2 : 1;
       if (q.t !== 'inset') ext = Math.max(ext, e);
     }
+    // размытие — в уменьшенном масштабе, на сетке, кратной 256 (иначе на стыках плиток были бы полосы), одним слоем на все размытия
+    for (const q of this.ops) if (q.t === 'blur') { q.z = smin > 14 ? 4 : smin > 7 ? 2 : 1; q.mx = Math.ceil((bx + 8) / 256) * 256; }
+    // слова рисуем по отдельности: на плитку попадает одно-два, а не весь текст
+    const over = .6 * R * kx + ow * k; this.words = [];
+    for (const w of text.matchAll(/\S+/g)) { const x = w.index ? p.measureText(text.slice(0, w.index)).width : 0, ww = p.measureText(w[0]).width; this.words.push({ t: w[0], x, a: x * kx - over, b: (x + ww) * kx + over }); }
     this.xL = -Math.max(0, m.actualBoundingBoxLeft || 0) * kx - ow * k - ext - 2;
     this.xR = Math.max(m.width, m.actualBoundingBoxRight || 0) * kx + ow * k + ext + 2;
     this.iMin = Math.floor(this.xL / TK_TW); this.iMax = Math.floor(this.xR / TK_TW);
-    // ход строки: целиком за край и ещё 15 % экрана про запас
-    const rsv = .15 * PW;
-    this.c0 = (this.xL - rsv - PW / 2) / kx; this.c1 = (this.xR + rsv + PW / 2) / kx;
+    this.cont = o.loop === 'cont'; this.N = Math.ceil((m.width + Math.max(.45 * R, 1.2 * ow)) * kx / TK_TW); this.per = this.N * TK_TW; // «без пауз»: повтор через целое число плиток
+    this.rsv = .15 * PW; // строка уходит целиком за край и ещё 15 % экрана про запас
+    this.c0 = (this.xL - this.rsv - PW / 2) / kx; this.c1 = (this.xR + this.rsv + PW / 2) / kx;
     const cw = m.width / Math.max(1, parts.length) * kx;
-    this.period = m.width + Math.max(.45 * TK_REF, 1.2 * ow); // «без пауз»: расстояние между повторами
-    this.vRef = Math.min((PW + cw) / 1.9, cw * 4.5) / kx;      // скорость 1×: буква видна около 2 секунд, но не быстрее 4–5 букв в секунду
-    if (this.c === null) this.reset(); else { if (!sameText && oldTw) this.c = this.c / oldTw * this.tw; this.wrap(true); }
-    // плитки
-    for (const t of this.tiles.values()) this.pool.push(t);
+    this.vRef = Math.min((PW + cw) / 1.9, cw * 4.5) / kx; // скорость 1×: буква видна около 2 секунд, но не быстрее 4–5 букв в секунду
+    if (this.c === null) this.c = this.cont ? PW * .45 / kx : o.dir === 'right' ? this.c1 : this.c0;
+    for (const t of this.tiles.values()) { t.remove(); this.pool.push(t); }
     this.tiles.clear(); this.pool = this.pool.filter(t => t.height === PH);
-    const vis = Math.ceil(PW / TK_TW) + 2; this.maxTiles = Math.max(vis + 4, Math.min(600, Math.floor(40e6 / (TK_TW * PH * 4))));
+    this.maxTiles = Math.max(Math.ceil(PW / TK_TW) + 8, Math.min(400, Math.floor(40e6 / (TK_TW * PH * 4))));
   }
-  reset() { this.c = this.o.loop === 'cont' ? this.PW * .45 / this.kx : this.o.dir === 'right' ? this.c1 : this.c0; }
-  wrap(clampOnly) {
-    if (this.o.loop === 'cont') { this.c = ((this.c % this.period) + this.period) % this.period; return; }
-    if (clampOnly) { this.c = clamp(this.c, this.c0, this.c1); return; }
-    if (this.c > this.c1) this.c = this.c0; else if (this.c < this.c0) this.c = this.c1;
-  }
-  step(dt) { this.c += (this.o.dir === 'right' ? -1 : 1) * this.vRef * this.speed * dt; this.wrap(); }
   scratch(name, w, h) {
     let q = this.scr.get(name);
     if (!q) { const cv = document.createElement('canvas'); q = { cv, x: cv.getContext('2d') }; this.scr.set(name, q); }
@@ -172,44 +166,58 @@ class TickerView {
     else { q.x.setTransform(1, 0, 0, 1, 0, 0); q.x.globalAlpha = 1; q.x.globalCompositeOperation = 'source-over'; q.x.clearRect(0, 0, w, h); }
     return q;
   }
-  /* сами буквы с обводкой; ox — сдвиг по горизонтали в точках */
-  body(c, ox, sc = 1) {
-    const { k, kx, o, text } = this, R = TK_REF, w = this.ow;
-    c.setTransform(kx * sc, 0, 0, k * sc, ox * sc, this.base * sc); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
-    c.font = tkFontCss(o.font); c.textBaseline = 'alphabetic'; c.textAlign = 'left'; c.lineJoin = 'round'; c.lineCap = 'round'; c.setLineDash([]);
-    const fill = col => { c.fillStyle = col; c.fillText(text, 0, 0); };
-    // наружная обводка одной толщины со всех сторон, даже если буквы сжаты по ширине
-    const ring = (col, r) => {
-      c.strokeStyle = col; c.lineWidth = 2 * r; c.strokeText(text, 0, 0);
-      const d = r * (k / kx - 1), n = d > r * .1 ? Math.min(16, Math.ceil(d / (r * .36))) : 0; // мелкий шаг — край обводки ровный, без волн
-      for (let j = 1; j <= n; j++) { c.strokeText(text, d * j / n, 0); c.strokeText(text, -d * j / n, 0); }
-    };
-    const cut = f => { c.globalCompositeOperation = 'destination-out'; f(); c.globalCompositeOperation = 'source-over'; };
-    switch (o.outline) {
-      case 'none': fill(o.color); break;
-      case 'double': ring(o.olColor, w); ring(o.bg, w * .55); fill(o.color); break;
-      case 'triple': ring(o.olColor, w); ring(o.color, w * .68); ring(o.olColor, w * .36); fill(o.color); break;
-      case 'inner': fill(o.color); c.globalCompositeOperation = 'source-atop'; c.strokeStyle = o.olColor; c.lineWidth = .07 * R * o.olW; c.strokeText(text, 0, 0); c.globalCompositeOperation = 'source-over'; break;
-      case 'dash': fill(o.color); c.strokeStyle = o.olColor; c.lineWidth = .024 * R * o.olW; c.lineCap = 'butt'; c.setLineDash([.075 * R, .05 * R]); c.strokeText(text, 0, 0); break;
-      case 'dots': fill(o.color); c.strokeStyle = o.olColor; c.lineWidth = .04 * R * o.olW; c.setLineDash([0, .075 * R]); c.strokeText(text, 0, 0); break;
-      case 'hollow': case 'hollow2': ring(o.olColor, w); cut(() => fill('#000')); break;
-      case 'hollow3': ring(o.olColor, w); cut(() => ring('#000', w * .66)); ring(o.olColor, w * .33); cut(() => fill('#000')); break;
-      case 'tube': ring(o.olColor, w); ring('#ffffff', w * .66); ring(o.olColor, w * .34); cut(() => fill('#000')); break;
-      default: ring(o.olColor, w); fill(o.color);
+  /* обход слов, которые попадают на участок полосы [x0, x0+w) */
+  each(c, x0, w, sc, fn) {
+    const { kx, k, per } = this, n0 = this.cont ? Math.floor((x0 - this.xR) / per) : 0, n1 = this.cont ? Math.ceil((x0 + w - this.xL) / per) : 0;
+    c.font = tkFontCss(this.o.font); c.textBaseline = 'alphabetic'; c.textAlign = 'left'; c.lineJoin = 'round';
+    for (let n = n0; n <= n1; n++) for (const q of this.words) {
+      const off = n * per; if (off + q.b < x0 || off + q.a > x0 + w) continue;
+      c.setTransform(kx * sc, 0, 0, k * sc, (off - x0) * sc, this.base * sc); fn(q.t, q.x);
     }
-    c.setTransform(1, 0, 0, 1, 0, 0); c.setLineDash([]);
+    c.setTransform(1, 0, 0, 1, 0, 0);
   }
-  /* слой с буквами для плитки i: масштаб 1/z, запас mx точек с боков */
-  layer(i, z, mx) {
-    const key = 'L' + z + '_' + mx;
-    if (this.lay.get(key) === i) return this.scr.get(key);
-    const q = this.scratch(key, (TK_TW + 2 * mx) / z, z === 1 && !mx ? this.PH : this.SH / z);
-    this.body(q.x, mx - i * TK_TW, 1 / z); this.lay.set(key, i); return q;
+  fill(c, x0, w, sc, col) { c.fillStyle = col; this.each(c, x0, w, sc, (t, x) => c.fillText(t, x, 0)); }
+  stroke(c, x0, w, sc, col, lw) { c.strokeStyle = col; c.lineWidth = lw; this.each(c, x0, w, sc, (t, x) => c.strokeText(t, x, 0)); }
+  /* наружная обводка одной толщины со всех сторон. Если буквы сжаты по ширине, сбоку она вышла бы тоньше —
+     рисуем один раз и «растягиваем» вбок сдвигами 1+1+2+4+8… (раньше это были десятки обводок на плитку) */
+  ring(c, x0, w, sc, col, r) {
+    const d = r * (this.k - this.kx) * sc; c.lineCap = 'round';
+    if (d < .6) { this.stroke(c, x0, w, sc, col, 2 * r); return; }
+    const half = Math.round(d), all = 2 * half, D = half + 2, W = Math.round(w * sc) + 2 * D, H = c.canvas.height, got = Math.max(1, Math.floor(.2 * r * this.kx * sc));
+    let X = this.scratch('R' + W + '_' + H, W, H), Y = this.scratch('S' + W + '_' + H, W, H);
+    X.x.lineCap = 'round'; this.stroke(X.x, x0 - D / sc, W / sc, sc, col, 2 * r);
+    for (let span = 0; span < all;) { const st = Math.min(span + got, all - span); Y.x.clearRect(0, 0, W, H); Y.x.drawImage(X.cv, 0, 0); Y.x.drawImage(X.cv, st, 0); [X, Y] = [Y, X]; span += st; }
+    c.drawImage(X.cv, -D - half, 0);
   }
-  tint(src, color) {
-    const w = src.cv.width, h = src.cv.height, B = this.scratch('B' + w, w, h), b = B.x;
-    b.drawImage(src.cv, 0, 0); b.globalCompositeOperation = 'source-in'; b.fillStyle = color; b.fillRect(0, 0, w, h); b.globalCompositeOperation = 'source-over';
-    return B;
+  erase(c, f) { c.globalCompositeOperation = 'destination-out'; f(); c.globalCompositeOperation = 'source-over'; }
+  /* буквы с обводкой на участке [x0, x0+w); sc — масштаб */
+  body(c, x0, w, sc = 1) {
+    const { o } = this, R = TK_REF, r = this.ow, F = col => this.fill(c, x0, w, sc, col), G = (col, q) => this.ring(c, x0, w, sc, col, q);
+    switch (o.outline) {
+      case 'none': F(o.color); break;
+      case 'double': G(o.olColor, r); G(o.bg, r * .55); F(o.color); break;
+      case 'triple': G(o.olColor, r); G(o.color, r * .68); G(o.olColor, r * .36); F(o.color); break;
+      case 'inner': F(o.color); c.globalCompositeOperation = 'source-atop'; this.stroke(c, x0, w, sc, o.olColor, .07 * R * o.olW); c.globalCompositeOperation = 'source-over'; break;
+      case 'dash': F(o.color); c.lineCap = 'butt'; c.setLineDash([.075 * R, .05 * R]); this.stroke(c, x0, w, sc, o.olColor, .024 * R * o.olW); c.setLineDash([]); break;
+      case 'dots': F(o.color); c.lineCap = 'round'; c.setLineDash([0, .075 * R]); this.stroke(c, x0, w, sc, o.olColor, .04 * R * o.olW); c.setLineDash([]); break;
+      case 'hollow': case 'hollow2': G(o.olColor, r); this.erase(c, () => F('#000')); break;
+      case 'hollow3': G(o.olColor, r); this.erase(c, () => G('#000', r * .66)); G(o.olColor, r * .33); this.erase(c, () => F('#000')); break;
+      case 'tube': G(o.olColor, r); G('#ffffff', r * .66); G(o.olColor, r * .34); this.erase(c, () => F('#000')); break;
+      default: G(o.olColor, r); F(o.color);
+    }
+  }
+  /* слой плитки i: силуэт букв цвета col (для теней) или сами буквы (col не задан); масштаб 1/z, запас mx с боков */
+  layer(i, z, mx, col) {
+    const key = 'L' + z + '_' + mx + '_' + (col || ''); if (this.lay.get(key) === i) return this.scr.get(key);
+    const w = TK_TW + 2 * mx, x0 = i * TK_TW - mx, q = this.scratch(key, w / z, col || z > 1 ? this.SH / z : this.PH), sc = 1 / z, ot = this.o.outline;
+    if (!col) this.body(q.x, x0, w, sc);
+    else {
+      if (ot === 'hollow3') this.body(q.x, x0, w, sc);
+      else if (this.ow > 0) { this.ring(q.x, x0, w, sc, '#000', this.ow); if (/^(hollow|tube)/.test(ot)) this.erase(q.x, () => this.fill(q.x, x0, w, sc, '#000')); else this.fill(q.x, x0, w, sc, '#000'); }
+      else this.fill(q.x, x0, w, sc, '#000');
+      q.x.globalCompositeOperation = 'source-in'; q.x.fillStyle = col; q.x.fillRect(0, 0, q.cv.width, q.cv.height); q.x.globalCompositeOperation = 'source-over';
+    }
+    this.lay.set(key, i); return q;
   }
   /* размытие: несколько уменьшений вдвое и обратных увеличений — быстро на любом телефоне и одинаково везде.
      Холсты не мельче 260×260: меньшие браузер уводит с видеочипа в обычную память, и каждая пересылка туда-обратно тормозит */
@@ -224,112 +232,173 @@ class TickerView {
     if (n1 > n0) { const X1 = up(n1, 'Q'), M = lay('M', 1); M.x.globalAlpha = 1 - f; put(M, 1, X0, 1); M.x.globalCompositeOperation = 'lighter'; M.x.globalAlpha = f; put(M, 1, X1, 1); out = M; }
     return out.cv;
   }
+  /* плитка: участок полосы шириной 256 точек плюс нахлёст на соседей. Холст обычный, не «alpha: false»:
+     у непрозрачного слоя Safari смешивает край с чёрным, и на стыках видны тонкие линии */
   render(i, t) {
-    const T = t.getContext('2d'), { PH } = this, A = this.ops.length ? this.layer(i, 1, 0) : null;
-    T.setTransform(1, 0, 0, 1, 0, 0); T.globalAlpha = 1; T.globalCompositeOperation = 'source-over'; T.clearRect(0, 0, TK_TW, PH);
-    if (!A) { this.body(T, -i * TK_TW); return; }
+    const T = t.getContext('2d'), W = TK_TW + 2 * TK_BL, x0 = i * TK_TW - TK_BL, { o } = this;
+    T.setTransform(1, 0, 0, 1, 0, 0); T.globalAlpha = 1; T.globalCompositeOperation = 'source-over'; T.fillStyle = o.bg; T.fillRect(0, 0, W, this.PH);
+    const apart = this.ops.some(q => q.t === 'inset') || /^(inner|hollow|tube)/.test(o.outline), A = apart ? this.layer(i, 1, TK_BL) : null;
     for (const q of this.ops) {
-      const L = this.layer(i, q.z, q.mx), B = this.tint(L, q.c), w = L.cv.width, h = L.cv.height, al = q.a ?? 1;
+      const L = this.layer(i, q.z, q.mx, q.c), w = L.cv.width, h = L.cv.height, al = q.a ?? 1;
       if (q.t === 'inset') { // часть букв, которую не закрывает их же сдвинутая копия, — внутренняя тень
-        B.x.globalCompositeOperation = 'destination-out'; B.x.drawImage(L.cv, q.dx, q.dy); B.x.globalCompositeOperation = 'source-over';
-        A.x.globalCompositeOperation = 'source-atop'; A.x.globalAlpha = al; A.x.drawImage(B.cv, -q.mx, 0); A.x.globalAlpha = 1; A.x.globalCompositeOperation = 'source-over';
-        this.lay.delete('L1_0');
-      } else if (q.t === 'copy') { T.globalAlpha = al; T.drawImage(B.cv, -q.mx + q.dx, q.dy); T.globalAlpha = 1; }
-      else if (q.t === 'blur') { const M = this.blur(B, q.s / q.z); T.globalAlpha = al; T.drawImage(M, 0, 0, w >> 1, h >> 1, -q.mx + q.dx, q.dy, w * q.z, h * q.z); T.globalAlpha = 1; }
+        const B = this.scratch('B' + w, w, h); B.x.drawImage(L.cv, 0, 0); B.x.globalCompositeOperation = 'destination-out'; B.x.drawImage(L.cv, q.dx, q.dy); B.x.globalCompositeOperation = 'source-over';
+        A.x.globalCompositeOperation = 'source-atop'; A.x.globalAlpha = al; A.x.drawImage(B.cv, TK_BL - q.mx, 0); A.x.globalAlpha = 1; A.x.globalCompositeOperation = 'source-over'; this.lay.delete('L1_' + TK_BL + '_');
+      } else if (q.t === 'copy') { T.globalAlpha = al; T.drawImage(L.cv, TK_BL - q.mx + q.dx, q.dy); T.globalAlpha = 1; }
+      else if (q.t === 'blur') { const M = this.blur(L, q.s / q.z); T.globalAlpha = al; T.drawImage(M, 0, 0, w >> 1, h >> 1, TK_BL - q.mx + q.dx, q.dy, w * q.z, h * q.z); T.globalAlpha = 1; }
       else { // объём: сдвиги 1+1+2+4+8… — сплошной «хвост» за несколько шагов
-        let X = B, Y = this.scratch('C' + w, w, h), n = Math.max(1, Math.round(q.n / q.z)), d = 1;
+        let X = this.scratch('B' + w, w, h), Y = this.scratch('C' + w, w, h), n = Math.max(1, Math.round(q.n / q.z)), d = 1; X.x.drawImage(L.cv, 0, 0);
         while (d < n) { const st = Math.min(d, n - d); Y.x.clearRect(0, 0, w, h); Y.x.drawImage(X.cv, 0, 0); Y.x.drawImage(X.cv, st * q.sx, st * q.sy); [X, Y] = [Y, X]; d += st; }
-        T.drawImage(X.cv, -q.mx, 0, w * q.z, h * q.z);
+        T.drawImage(X.cv, TK_BL - q.mx, 0, w * q.z, h * q.z);
       }
     }
-    T.drawImage(A.cv, 0, 0);
+    if (A) T.drawImage(A.cv, 0, 0); else this.body(T, x0, W);
   }
-  tile(i) {
+  has(i) { return this.cont || (i >= this.iMin && i <= this.iMax); }
+  /* готовая плитка; keep — номера, которые сейчас нельзя выбрасывать */
+  tile(i, keep) {
     let t = this.tiles.get(i);
     if (t) { this.tiles.delete(i); this.tiles.set(i, t); return t; }
-    while (this.tiles.size >= this.maxTiles) { const [k0, v0] = this.tiles.entries().next().value; this.tiles.delete(k0); this.pool.push(v0); }
+    for (const [j, v] of this.tiles) { if (this.tiles.size < this.maxTiles) break; if (keep?.has(j)) continue; this.tiles.delete(j); v.remove(); this.pool.push(v); }
     t = this.pool.pop() || document.createElement('canvas');
-    if (t.width !== TK_TW || t.height !== this.PH) { t.width = TK_TW; t.height = this.PH; }
-    this.render(i, t); this.tiles.set(i, t); return t;
+    if (t.width !== TK_TW + 2 * TK_BL || t.height !== this.PH) { t.width = TK_TW + 2 * TK_BL; t.height = this.PH; }
+    const twin = this.cont && [...this.tiles.keys()].find(j => (j - i) % this.N === 0); // у повтора такая же плитка уже есть — копируем
+    if (twin !== false && twin !== undefined) t.getContext('2d').drawImage(this.tiles.get(twin), 0, 0); else this.render(i, t);
+    this.tiles.set(i, t); return t;
   }
-  /* где сейчас стоит каждая копия строки */
-  copies(W0, W1) {
-    const xs = Math.round(this.PW / 2 - this.c * this.kx);
-    if (this.o.loop !== 'cont') return [xs];
-    const per = Math.max(8, Math.round(this.period * this.kx)), a = [];
-    for (let n = Math.floor((W0 - xs - this.xR) / per); xs + n * per + this.xL < W1; n++) if (xs + n * per + this.xR > W0) a.push(xs + n * per);
-    return a;
-  }
+  /* разовый рисунок на свой холст (образцы в настройках); c — какая точка строки в центре */
   draw() {
-    const { x, PW, PH, o } = this, ls = this.live;
+    const { x, PW, PH, o } = this, xs = Math.round(PW / 2 - this.c * this.kx);
     x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.fillStyle = o.bg; x.fillRect(0, 0, PW, PH);
-    let W0 = 0, W1 = PW;
-    if (ls !== 1) { x.setTransform(ls, 0, 0, ls, PW / 2 * (1 - ls), PH / 2 * (1 - ls)); W0 = PW / 2 - PW / 2 / ls; W1 = PW / 2 + PW / 2 / ls; }
-    for (const off of this.copies(W0, W1)) {
-      const i0 = Math.max(this.iMin, Math.floor((W0 - off) / TK_TW)), i1 = Math.min(this.iMax, Math.floor((W1 - 1 - off) / TK_TW));
-      for (let i = i0; i <= i1; i++) x.drawImage(this.tile(i), off + i * TK_TW, 0);
-    }
-  }
-  /* заранее готовим плитки, которые вот-вот выедут на экран (не больше одной за кадр) */
-  prefetch() {
-    const right = this.o.dir === 'right';
-    for (const off of this.copies(-TK_TW * 4, this.PW + TK_TW * 4)) {
-      const edge = right ? Math.floor(-off / TK_TW) : Math.floor((this.PW - 1 - off) / TK_TW);
-      for (let n = 1; n <= 3; n++) {
-        let i = edge + (right ? -n : n);
-        if (!right && i < this.iMin) i = this.iMin + n - 1; if (right && i > this.iMax) i = this.iMax - n + 1;
-        if (i >= this.iMin && i <= this.iMax && !this.tiles.has(i)) { this.tile(i); return; }
-      }
-    }
+    for (let i = Math.floor(-xs / TK_TW), e = Math.floor((PW - 1 - xs) / TK_TW); i <= e; i++) if (this.has(i)) x.drawImage(this.tile(i), TK_BL, 0, TK_TW, PH, xs + i * TK_TW, 0, TK_TW, PH);
   }
   destroy() {
-    for (const t of [...this.tiles.values(), ...this.pool]) t.width = t.height = 0; // телефон сам холсты не освобождает
+    for (const t of [...this.tiles.values(), ...this.pool]) { t.remove(); t.width = t.height = 0; } // телефон сам холсты не освобождает
     for (const q of this.scr.values()) q.cv.width = q.cv.height = 0;
-    this.tiles.clear(); this.pool = []; this.scr.clear(); this.cv.width = this.cv.height = 1;
+    this.tiles.clear(); this.pool = []; this.scr.clear(); this.lay.clear(); if (this.cv) this.cv.width = this.cv.height = 1;
   }
+}
+
+/* ===== полоса из плиток, которую двигает видеочип ===== */
+const TK_AHEAD = 5; // столько плиток держим готовыми впереди экрана
+class TickerStrip {
+  constructor() {
+    this.v = new TickerView(null); this.on = new Map(); this.p0 = 0; this.anim = null; this.raf = 0; this.iv = 0; this.n = 0; this.moves = 0;
+    this.el = document.createElement('div'); this.el.className = 'tkstrip'; this.ping = document.createElement('i'); this.el.append(this.ping);
+  }
+  layout(o, text, W, H, speed) {
+    const v = this.v; v.layout(o, text, W, H); this.s = v.PW / W; this.hcss = H;
+    const s = this.s, a = v.cont ? 0 : (v.PW + v.rsv - v.xL) / s, b = v.cont ? -v.per / s : (-v.rsv - v.xR) / s; // сдвиг полосы в начале и в конце круга
+    [this.tx0, this.tx1] = o.dir === 'right' ? [b, a] : [a, b];
+    this.dur = Math.abs(b - a) * s / (v.vRef * v.kx * speed) * 1000;
+  }
+  get p() { const t = this.anim?.currentTime; return t == null ? this.p0 : (t % this.dur) / this.dur; } // какая доля круга пройдена
+  x(p = this.p) { return this.tx0 + (this.tx1 - this.tx0) * p; }
+  /* точка строки в центре экрана — чтобы новая полоса продолжила с того же места */
+  center() { return (this.v.PW / 2 - this.x() * this.s) / this.v.kx; }
+  setCenter(c) { const v = this.v; let x = (v.PW / 2 - c * v.kx) / this.s; if (v.cont) { const q = v.per / this.s; x = -(((-x % q) + q) % q); } this.p0 = clamp((x - this.tx0) / (this.tx1 - this.tx0), 0, .9999); }
+  /* какие плитки нужны: видимые, впереди, одна позади; под конец круга — ещё и начало следующего */
+  need() {
+    const v = this.v, s = this.s, W = v.PW, left = this.tx1 < this.tx0, out = [], add = i => { if (v.has(i) && !out.includes(i)) out.push(i); };
+    const span = x => [Math.floor(-x * s / TK_TW), Math.floor((W - 1 - x * s) / TK_TW)], [a, b] = span(this.x());
+    for (let i = a; i <= b; i++) add(i);
+    const vis = out.length;
+    for (let n = 1; n <= TK_AHEAD; n++) add(left ? b + n : a - n);
+    if (!v.cont) { if (left && b < v.iMin) for (let n = 0; n < TK_AHEAD; n++) add(v.iMin + n); if (!left && a > v.iMax) for (let n = 0; n < TK_AHEAD; n++) add(v.iMax - n); }
+    add(left ? a - 1 : b + 1);
+    if (Math.abs(this.tx1 - this.tx0) * (1 - this.p) * s < W * 1.5 + TK_AHEAD * TK_TW) {
+      const [a0, b0] = span(this.tx0);
+      if (v.cont) for (let i = left ? a0 : a0 - 2; i <= (left ? b0 + 2 : b0); i++) add(i); else for (let n = 0; n < TK_AHEAD; n++) add(left ? v.iMin + n : v.iMax - n);
+    }
+    return [out, vis];
+  }
+  /* подвесить нужные плитки, снять лишние; не больше budget новых рисунков за раз. Возвращает, скольких ещё не хватает */
+  sync(budget) {
+    const [need, vis] = this.need(), keep = new Set(need); let miss = 0;
+    for (const [i, c] of this.on) if (!keep.has(i)) { c.remove(); this.on.delete(i); }
+    need.forEach((i, n) => {
+      if (this.on.has(i)) return;
+      if (!this.v.tiles.has(i)) { if (budget <= 0 && n >= vis) { miss++; return; } budget--; } // видимую плитку рисуем сразу, чего бы это ни стоило
+      const c = this.v.tile(i, keep), st = c.style; st.left = (i * TK_TW - TK_BL) / this.s + 'px'; st.width = (TK_TW + 2 * TK_BL) / this.s + 'px'; st.height = this.hcss + 'px';
+      this.el.append(c); this.on.set(i, c);
+    });
+    return miss;
+  }
+  run(hz) {
+    const at = x => 'translate3d(' + x + 'px,0,0)';
+    if (hz === 'max' && this.el.animate) { // двигает видеочип, с частотой экрана
+      this.anim = this.el.animate([{ transform: at(this.tx0) }, { transform: at(this.tx1) }], { duration: this.dur, iterations: Infinity });
+      this.anim.currentTime = this.p0 * this.dur;
+    } else { // выбранная частота: сдвигаем сами, нужное число раз в секунду
+      const step = 1000 / (+hz || 60); let last = performance.now(), due = last; this.el.style.transform = at(this.x());
+      const f = now => { this.raf = requestAnimationFrame(f); if (now < due - 3) return; due = Math.max(due + step, now); this.p0 = (this.p0 + clamp(now - last, 0, 200) / this.dur) % 1; last = now; this.moves++; this.el.style.transform = at(this.x()); };
+      this.raf = requestAnimationFrame(f);
+    }
+    this.iv = setInterval(() => { this.sync(1); this.ping.style.transform = 'translateX(' + (this.n ^= 1) + 'px)'; }, 50); // «пинг» напоминает браузеру пересчитать, какие слои рядом с экраном
+  }
+  destroy() { clearInterval(this.iv); cancelAnimationFrame(this.raf); this.anim?.cancel(); this.el.remove(); this.on.clear(); this.v.destroy(); }
+}
+/* показывает полосу и без мигания меняет её на новую, когда изменились настройки или размер */
+class TickerBox {
+  constructor(host) { this.host = host; this.strip = null; this.job = 0; }
+  async show(o, text, W, H, speed, early) {
+    const job = ++this.job, n = new TickerStrip(), old = this.strip; n.layout(o, text, W, H, speed);
+    const place = () => { if (old) n.setCenter(old.center() * (old.v.text === n.v.text && old.v.o.font === o.font ? 1 : n.v.tw / (old.v.tw || 1))); };
+    if (!old && early) n.p0 = early; place();
+    n.el.style.visibility = 'hidden'; n.el.style.transform = 'translate3d(' + n.x() + 'px,0,0)'; this.host.append(n.el);
+    for (let k = 0; k < 60; k++) { place(); if (!n.sync(1)) break; await new Promise(r => requestAnimationFrame(r)); if (job !== this.job) { n.destroy(); return false; } }
+    place(); n.run(o.hz); n.sync(0); n.el.style.visibility = ''; this.strip = n; old?.destroy(); return true;
+  }
+  destroy() { this.job++; this.strip?.destroy(); this.strip = null; for (const e of [...this.host.children]) if (e.className === 'tkstrip') e.remove(); }
 }
 
 /* ===== строка на весь экран ===== */
 const TK_MAX = 1.5;
 const Ticker = {
-  view: null, run: 0, raf: 0, text: '', sizeT: 0, pinch: null,
+  box: null, run: 0, text: '', speed: 1, sizeT: 0, pinch: null, fpsRaf: 0,
+  get strip() { return this.box?.strip || null; },
   async start(text, speed) {
     const run = ++this.run, o = cfg.ticker;
-    this.text = text; $('#ticker').classList.add('on'); $('#ticker').style.background = o.bg;
-    $('#stageHint').textContent = 'Двойной тап — выключить · свайп вверх/вниз или щипок — размер';
+    this.text = text; this.speed = speed; $('#ticker').classList.add('on'); $('#ticker').style.background = o.bg;
+    $('#stageHint').textContent = 'Двойной тап — выключить · свайп или щипок — размер';
     if (!isIOS) document.documentElement.requestFullscreen?.().catch(() => {}); // на Android убираем строку состояния и кнопки
     await Promise.race([tkLoad(o.font, tkText(text, o)), new Promise(r => setTimeout(r, 1500))]);
     if (run !== this.run) return;
-    this.view = new TickerView($('#tickerCv')); this.view.speed = speed; this.fit();
-    if (!this.ro) { this.ro = new ResizeObserver(() => { clearTimeout(this.roT); this.roT = setTimeout(() => this.view && this.fit(), 80); }); this.ro.observe($('#ticker')); }
-    let last = performance.now();
-    const loop = now => {
-      if (run !== this.run) return;
-      const dt = clamp((now - last) / 1000, 0, .05); last = now;
-      this.view.step(dt); this.view.draw(); this.view.prefetch();
-      this.raf = requestAnimationFrame(loop);
-    };
-    this.raf = requestAnimationFrame(loop);
-    tkLoad(o.font, tkText(text, o)).then(() => { if (run === this.run && this.view) this.fit(); }); // шрифт мог догрузиться позже
+    this.box = new TickerBox($('#tkZoom')); this.fit(); this.meter(run);
+    if (!this.ro) { this.ro = new ResizeObserver(() => { clearTimeout(this.roT); this.roT = setTimeout(() => this.box && this.fit(), 80); }); this.ro.observe($('#ticker')); }
+    tkLoad(o.font, tkText(text, o)).then(() => { if (run === this.run && this.box) this.fit(); }); // шрифт мог догрузиться позже
   },
-  /* размеры холста; «боком» — строка вдоль длинной стороны */
-  fit() {
-    const box = $('#ticker'), W = box.clientWidth, H = box.clientHeight, o = cfg.ticker, cv = $('#tickerCv');
-    if (!W || !H || !this.view) return;
-    const turn = o.pos === 'long' && H > W, w = turn ? H : W, h = turn ? W : H;
-    this.view.layout(o, this.text, w, h);
-    cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.style.transform = turn ? `translateX(${W}px) rotate(90deg)` : '';
-    box.style.background = o.bg;
+  /* размеры; «боком» — строка вдоль длинной стороны */
+  async fit() {
+    const host = $('#ticker'), W = host.clientWidth, H = host.clientHeight, o = cfg.ticker, run = this.run;
+    if (!W || !H || !this.box) return;
+    const turn = o.pos === 'long' && H > W, w = turn ? H : W, h = turn ? W : H, key = [w, h, turn, JSON.stringify(o), this.text].join();
+    if (key === this.key && this.strip) return; this.key = key;
+    const r = $('#tkRot').style; r.width = w + 'px'; r.height = h + 'px'; r.transform = turn ? `translateX(${W}px) rotate(90deg)` : '';
+    host.style.background = o.bg;
+    if (await this.box.show(o, this.text, w, h, this.speed) && run === this.run) this.zoom();
   },
+  zoom() { const k = this.strip ? cfg.ticker.size / this.strip.v.o.size : 1; $('#tkZoom').style.transform = Math.abs(k - 1) < .002 ? '' : `scale(${k})`; },
   setSize(v) {
-    const size = clamp(v, .1, TK_MAX); if (!this.view) return;
-    cfg.ticker.size = size; this.view.live = size / this.view.o.size; bubble(size);
-    clearTimeout(this.sizeT); this.sizeT = setTimeout(() => { S.set('ticker', cfg.ticker); this.fit(); }, 160); // чётко перерисовываем, когда палец остановился
+    if (!this.strip) return;
+    cfg.ticker.size = clamp(v, .1, TK_MAX); bubble(cfg.ticker.size); this.zoom(); // пока палец движется, масштабирует видеочип
+    clearTimeout(this.sizeT); this.sizeT = setTimeout(() => { S.set('ticker', cfg.ticker); this.fit(); }, 160); // остановился — рисуем начисто
+  },
+  /* счётчик кадров (по желанию) */
+  meter(run) {
+    const el = $('#tkFps'); el.hidden = !cfg.ticker.fps; if (!cfg.ticker.fps) return;
+    let n = 0, t0 = performance.now(), st = null, m0 = 0; el.textContent = '…';
+    const f = now => {
+      if (run !== this.run) return; n++;
+      if (st !== this.strip) { st = this.strip; m0 = st?.moves || 0; n = 0; t0 = now; }
+      else if (now - t0 > 500 && st) { const q = 1000 / (now - t0); el.textContent = st.anim ? 'строка: видеочип · страница: ' + Math.round(n * q) + ' к/с' : 'строка: ' + Math.round((st.moves - m0) * q) + ' к/с'; n = 0; m0 = st.moves; t0 = now; }
+      this.fpsRaf = requestAnimationFrame(f);
+    };
+    this.fpsRaf = requestAnimationFrame(f);
   },
   stop() {
-    this.run++; cancelAnimationFrame(this.raf); clearTimeout(this.sizeT); this.pinch = null;
-    if (this.view) { if (this.view.live !== 1) S.set('ticker', cfg.ticker); this.view.destroy(); this.view = null; }
-    $('#ticker').classList.remove('on');
+    this.run++; clearTimeout(this.sizeT); cancelAnimationFrame(this.fpsRaf); this.pinch = null; this.key = '';
+    if (this.box) { S.set('ticker', cfg.ticker); this.box.destroy(); this.box = null; }
+    $('#tkZoom').style.transform = ''; $('#tkFps').hidden = true; $('#ticker').classList.remove('on');
   }
 };
 { const prev = stopAll; stopAll = function () { Ticker.stop(); prev(); }; }
@@ -354,16 +423,16 @@ const Ticker = {
 /* ===== настройки в карточке режима ===== */
 const TK_COLS = ['#ffd23f', '#ffffff', '#000000', '#ff1a1a', '#ff8a00', '#00e04c', '#00c8ff', '#2a5bff', '#ff2fa0'];
 const TkUI = {
-  view: null, run: 0, tab: S.get('tkTab', 'style'), jobs: [], chip: null,
+  box: null, run: 0, tab: S.get('tkTab', 'style'), jobs: [], chip: null, onSpeed: null,
   open() {
     const pw = $('#shParam'), inp = $('#pIn'), run = ++this.run;
     inp.maxLength = 200; inp.placeholder = 'Текст строки';
-    const top = document.createElement('div'); top.className = 'tkprev'; top.innerHTML = '<div class="tkframe"><canvas id="tkPrev"></canvas></div>';
+    const top = document.createElement('div'); top.className = 'tkprev'; top.innerHTML = '<div class="tkframe"><div id="tkPrev"></div></div>';
     pw.prepend(top);
     const box = document.createElement('div'); box.className = 'tkbox';
     box.innerHTML = '<div class="seg" id="tkPos"></div><div class="seg tktabs" id="tkTabs"></div><div id="tkPane"></div>';
     pw.append(box);
-    this.view = new TickerView($('#tkPrev'));
+    this.box = new TickerBox($('#tkPrev')); $('#shSpeed').addEventListener('change', this.onSpeed = () => this.relayout());
     seg($('#tkPos'), [['auto', '📱 Как экран'], ['long', '↔️ Боком, вдоль экрана']], cfg.ticker.pos, v => this.set({ pos: v }));
     seg($('#tkTabs'), [['style', '✨ Готовые'], ['size', '↕️ Размер'], ['font', '🔤 Шрифт'], ['out', '⭕ Обводка'], ['sh', '🌗 Тень'], ['color', '🎨 Цвет'], ['move', '🏃 Движение']], this.tab, v => { this.tab = v; S.set('tkTab', v); this.pane(); showTab(); });
     const showTab = () => { const b = $('#tkTabs button.sel'), q = $('#tkTabs'); if (b) q.scrollTo({ left: b.offsetLeft - (q.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' }); };
@@ -382,30 +451,26 @@ const TkUI = {
       if (b.dataset.size) { const r = pane.querySelector('[data-k="size"]'); r.value = cfg.ticker.size; pane.querySelector('[data-v="size"]').textContent = Math.round(cfg.ticker.size * 100) + '%'; }
     });
     this.pane(); this.relayout();
-    let last = performance.now();
-    const loop = now => {
+    const loop = () => {
       if (run !== this.run || $('#sheet').hidden) { this.close(run); return; }
-      const dt = clamp((now - last) / 1000, 0, .05); last = now;
-      if (this.view.o) { this.view.speed = +$('#shSpeed').value || 1; this.view.step(dt); this.view.draw(); this.view.prefetch(); }
-      const j = this.jobs.shift(); if (j) j(); // образцы рисуем по одному за кадр, чтобы ничего не дёргалось
-      requestAnimationFrame(loop);
+      const j = this.jobs.shift(); if (j) { j(); requestAnimationFrame(loop); } else setTimeout(() => requestAnimationFrame(loop), 120); // образцы рисуем по одному за кадр, чтобы ничего не дёргалось
     };
     requestAnimationFrame(loop);
   },
   close(run) {
     if (run !== undefined && run !== this.run) return;
-    this.run++; this.jobs = []; this.view?.destroy(); this.view = null; this.chip?.destroy(); this.chip = null;
+    this.run++; this.jobs = []; this.box?.destroy(); this.box = null; this.chip?.destroy(); this.chip = null; if (this.onSpeed) { $('#shSpeed').removeEventListener('change', this.onSpeed); this.onSpeed = null; }
   },
   set(o) { Object.assign(cfg.ticker, o); S.set('ticker', cfg.ticker); this.relayout(); },
   /* образец — уменьшенная копия настоящего экрана, с теми же пропорциями */
   relayout() {
     const o = cfg.ticker, run = this.run, text = $('#pIn').value;
     tkLoad(o.font, tkText(text, o)).then(() => {
-      if (run !== this.run || !this.view) return;
+      if (run !== this.run || !this.box) return;
       let W = innerWidth, H = innerHeight; if (o.pos === 'long' && H > W) [W, H] = [H, W];
       const mw = $('.tkprev').clientWidth - 8, mh = Math.min(170, innerHeight * .24), z = Math.min(mw / W, mh / H), w = Math.round(W * z), h = Math.round(H * z);
-      this.view.layout(o, text, w, h); if (this.view.c === this.view.c0) this.view.c = this.view.c0 * .6; // в образце текст появляется сразу
-      const cv = $('#tkPrev'); cv.style.width = w + 'px'; cv.style.height = h + 'px';
+      const q = $('#tkPrev').style; q.width = w + 'px'; q.height = h + 'px'; q.background = o.bg;
+      this.box.show(o, text, w, h, +$('#shSpeed').value || 1, o.loop === 'cont' ? 0 : .12); // в образце текст появляется почти сразу
     });
   },
   slider(label, k, min, max, step) { return `<label>${label} <b data-v="${k}">${Math.round(cfg.ticker[k] * 100)}%</b></label><input type="range" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${cfg.ticker[k]}">`; },
@@ -424,8 +489,11 @@ const TkUI = {
     else if (this.tab === 'out') { const it = TK_OUT.map(([id, n]) => [{ outline: id }, n]); p.innerHTML = this.chips(it) + this.slider('Толщина обводки', 'olW', .4, 2, .05) + this.colors('Цвет обводки', 'olColor'); this.paint(it.map(x => x[0]), 'Аб'); }
     else if (this.tab === 'sh') { const it = TK_SH.map(([id, n]) => [{ shadow: id }, n]); p.innerHTML = this.chips(it) + this.slider('Сила тени', 'shW', .4, 2, .05) + this.colors('Цвет тени', 'shColor'); this.paint(it.map(x => x[0]), 'Аб'); }
     else if (this.tab === 'color') p.innerHTML = this.colors('Цвет букв', 'color') + this.colors('Цвет фона', 'bg') + this.colors('Цвет обводки', 'olColor') + this.colors('Цвет тени', 'shColor');
-    else p.innerHTML = '<label>Куда бежит</label>' + this.pick('dir', [['left', '← Влево'], ['right', 'Вправо →']]) + '<label>Повтор</label>' + this.pick('loop', [['out', 'Когда вся уйдёт за край'], ['cont', 'Без пауз, по кругу']]) + '<p class="dim">Скорость — ползунком ниже.</p>';
+    else p.innerHTML = '<label>Куда бежит</label>' + this.pick('dir', [['left', '← Влево'], ['right', 'Вправо →']]) + '<label>Повтор</label>' + this.pick('loop', [['out', 'Когда вся уйдёт за край'], ['cont', 'Без пауз, по кругу']]) + '<p class="dim">Скорость — ползунком ниже.</p>'
+      + '<label>Частота кадров</label>' + this.pick('hz', [['max', 'Максимум (до 120)'], ['60', '60'], ['30', '30']])
+      + '<p class="dim" id="tkHz">«Максимум» — строку двигает видеочип, страница ему не мешает: столько кадров, сколько даёт экран. 60 и 30 — двигает страница, реже, зато бережёт заряд.</p>' + this.check('Счётчик кадров на экране', 'fps');
     this.marks();
+    if (this.tab === 'move') { let n = 0, t0 = 0; const f = t => { if (!t0) t0 = t; else n++; if (t - t0 < 600) requestAnimationFrame(f); else { const e = $('#tkHz'); if (e) e.textContent += ' Самим страницам телефон сейчас даёт ' + Math.round(1000 * n / (t - t0)) + ' кадров/с' + (isIOS ? ' — на iPhone больше 60 приложениям с рабочего стола Apple не разрешает, поэтому лучше «Максимум».' : '.'); } }; requestAnimationFrame(f); }
   },
   marks() {
     document.querySelectorAll('#tkPane [data-set]').forEach(b => { const s = JSON.parse(b.dataset.set); b.classList.toggle('sel', Object.keys(s).every(k => cfg.ticker[k] === s[k])); });
@@ -436,7 +504,7 @@ const TkUI = {
     const run = this.run, tab = this.tab;
     if (!this.chip) this.chip = new TickerView(document.createElement('canvas'));
     sets.forEach((s, i) => this.jobs.push(() => {
-      const o = { ...cfg.ticker, ...s, size: .62, wide: 1, fit: false, upper: false, loop: 'out' };
+      const o = { ...cfg.ticker, ...s, size: .62, wide: 1, fit: false, upper: false, loop: 'out', dir: 'left' };
       tkLoad(o.font, text).then(() => {
         const cv = document.querySelector(`#tkPane canvas[data-i="${i}"]`);
         if (run !== this.run || tab !== this.tab || !cv || !this.chip) return;
