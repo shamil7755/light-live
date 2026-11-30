@@ -358,7 +358,7 @@ function stopAll() {
   Torch.release();
   clearInterval(cdTimer); offAt = 0;
   stage.hidden = true; stage.classList.remove('locked', 'idle'); locked = false; $('#lockBtn').textContent = '🔓';
-  glow.style.opacity = 0; $('#ticker').classList.remove('on');
+  glow.style.opacity = 0;
   active = null; wake(false); navigator.vibrate?.(0);
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   renderTorch(); updateCountdown();
@@ -366,9 +366,12 @@ function stopAll() {
 
 /* ===== жесты: двойной тап, свайп для яркости ===== */
 function gestures(el, o) {
-  let y0 = null, v0 = 0, moved = false, lastUp = 0, tapT = 0, id = null;
+  let y0 = null, v0 = 0, moved = false, lastUp = 0, tapT = 0, id = null; const fingers = new Set();
   el.addEventListener('pointerdown', e => {
+    if (e.isPrimary) fingers.clear();
     if (e.target.closest('button') || locked && el === stage) return;
+    fingers.add(e.pointerId);
+    if (fingers.size > 1) { if (y0 != null && moved) o.end?.(); y0 = null; clearTimeout(tapT); lastUp = 0; return; } // два пальца — не тап и не свайп
     id = e.pointerId; y0 = e.clientY; moved = false; v0 = o.get?.() ?? 0;
   });
   el.addEventListener('pointermove', e => {
@@ -378,6 +381,7 @@ function gestures(el, o) {
     if (moved) o.set(clamp(v0 + dy / (window.innerHeight * .55), .01, 1));
   });
   const up = e => {
+    fingers.delete(e.pointerId);
     if (y0 == null || e.pointerId !== id) return;
     y0 = null;
     if (moved) { o.end?.(); return; }
@@ -385,7 +389,7 @@ function gestures(el, o) {
     if (now - lastUp < 320) { clearTimeout(tapT); lastUp = 0; o.double?.(); }
     else { lastUp = now; tapT = setTimeout(() => o.tap?.(), 320); }
   };
-  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', () => y0 = null);
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', e => { fingers.delete(e.pointerId); y0 = null; });
 }
 
 /* ===== вкладка «Вспышка» ===== */
@@ -467,9 +471,10 @@ function bubble(v) {
   $('#bubble').classList.add('show'); clearTimeout(bubT); bubT = setTimeout(() => $('#bubble').classList.remove('show'), 900);
 }
 gestures(stage, {
-  get: () => active === 'screen' ? cfg.screenLvl : cfg.master,
+  get: () => Engine.mode?.ticker ? cfg.ticker.size / TK_MAX : active === 'screen' ? cfg.screenLvl : cfg.master,
   set: v => {
     if (locked) return;
+    if (Engine.mode?.ticker) { Ticker.setSize(v * TK_MAX); return; } // у бегущей строки свайп меняет размер букв
     if (active === 'screen') { cfg.screenLvl = v; glow.style.opacity = v; }
     else if (active === 'mode' && Engine.useScreen) cfg.master = v;
     else return;
@@ -490,29 +495,28 @@ stage.addEventListener('pointerdown', () => { if (locked) { stage.classList.remo
 
 /* ===== движок режимов ===== */
 const Engine = {
-  mode: null, st: {}, raf: 0, t0: 0, prev: 0, useScreen: true, useTorch: false, p: {},
+  mode: null, run: 0, st: {}, raf: 0, t0: 0, prev: 0, useScreen: true, useTorch: false, p: {},
   async start(m, opt = {}) {
     stopAll();
+    const run = this.run; // любой «стоп» или другой запуск увеличит номер — тогда этот запуск отменяется
     this.onDone = opt.onDone || null;
     this.p = opt.params || paramsOf(m); this.st = {}; this.mode = m;
     this.useScreen = m.screenOnly || cfg.target !== 'torch';
     this.useTorch = !m.screenOnly && cfg.target !== 'screen';
     if (opt.target) { this.useScreen = opt.target !== 'torch'; this.useTorch = opt.target !== 'screen'; }
     if (this.useTorch && !(await Torch.init())) {
-      this.useTorch = false; this.useScreen = true; torchFail();
+      this.useTorch = false; this.useScreen = true; if (run === this.run) torchFail();
     }
-    try { await m.init?.(this.st, this.p); }
-    catch (e) { this.mode = null; toast('⚠️ Нет доступа: ' + (e.name === 'NotAllowedError' ? 'разрешите микрофон' : e.message)); return; }
+    if (run !== this.run) { if (!active) Torch.release(); return; }
+    const st = this.st;
+    try { await m.init?.(st, this.p); }
+    catch (e) { if (run !== this.run) return; this.mode = null; toast('⚠️ Нет доступа: ' + (e.name === 'NotAllowedError' ? 'разрешите микрофон' : e.message)); return; }
+    if (run !== this.run) { try { m.stop?.(st); } catch {} if (!active) Torch.release(); return; }
     active = 'mode';
     if (!opt.temp) { cfg.last = m.id; save('last'); cfg.uses[m.id] = (cfg.uses[m.id] || 0) + 1; save('uses'); renderLast(); renderModes(); }
     showStage(m.name);
     $('#stageHint').textContent = this.useScreen ? 'Двойной тап — выключить · свайп — яркость' : 'Светит вспышка · двойной тап — выключить';
-    if (m.ticker) {
-      const tx = (this.p.text || ' ').trim() || ' ';
-      $('#tickerText').textContent = tx;
-      $('#ticker').style.setProperty('--dur', Math.max(4, tx.length * 1.1) / (cfg.speeds[m.id] || 1) + 's');
-      $('#ticker').classList.add('on');
-    }
+    if (m.ticker) Ticker.start((this.p.text || ' ').trim() || ' ', cfg.speeds[m.id] || 1);
     glow.style.opacity = 0;
     this.speed = opt.speed || (m.noSpeed ? 1 : (cfg.speeds[m.id] || 1));
     // вспышка переключается с задержкой — Морзе через неё передаём не быстрее 0.75×, чтобы приёмник читал без ошибок
@@ -535,6 +539,7 @@ const Engine = {
     loop();
   },
   stop() {
+    this.run++;
     cancelAnimationFrame(this.raf);
     if (this.mode) { try { this.mode.stop?.(this.st); } catch {} }
     this.mode = null;
@@ -669,10 +674,10 @@ $('#installState').textContent = standalone ? '✅ Приложение уста
 /* ===== Морзе: язык, подвкладки ===== */
 let mLang = S.get('mLang', 'ru');
 seg($('#mLang'), [['ru', 'RU'], ['en', 'EN']], mLang, v => { mLang = v; S.set('mLang', v); renderDec(); renderAbc(); Rx.render(true); padRender(); });
-seg($('#mSub'), [['chat', '💬 Чат'], ['tx', '📤 Передать'], ['rx', '📷 Принять'], ['dec', '⌨️ Расшифровать'], ['abc', '🔤 Азбука']], 'chat', v => {
-  ['chat', 'tx', 'rx', 'dec', 'abc'].forEach(k => $('#m-' + k).hidden = k !== v);
+seg($('#mSub'), [['chat', '💬 Чат'], ['tx', '📤 Передать'], ['rx', '📷 Принять'], ['id', '🔎 Что мигает'], ['ref', '📚 Справочник'], ['dec', '⌨️ Расшифровать'], ['abc', '🔤 Азбука']], 'chat', v => {
+  ['chat', 'tx', 'rx', 'id', 'ref', 'dec', 'abc'].forEach(k => $('#m-' + k).hidden = k !== v);
   window.onMorseSub?.(v);
-  if (v !== 'rx' && v !== 'chat') Rx.stop();
+  if (v !== 'rx' && v !== 'chat' && v !== 'id') Rx.stop();
 });
 
 /* --- декодер: я пишу, что увидел --- */
@@ -915,6 +920,8 @@ const Rx = {
     if (c.exposureCompensation) adv.exposureCompensation = this.far ? clamp(0, c.exposureCompensation.min, c.exposureCompensation.max) : Math.max(c.exposureCompensation.min, -1.5);
     // вдали фокус на бесконечность: в темноте автофокус «ищет» и размывает огонёк
     if (this.far && c.focusDistance && (c.focusMode || []).includes('manual')) { adv.focusMode = 'manual'; adv.focusDistance = c.focusDistance.max; }
+    // для распознавания цвета баланс белого фиксируем, иначе камера сама «подкрашивает» огонь
+    if (this.ident && c.colorTemperature && (c.whiteBalanceMode || []).includes('manual')) { adv.whiteBalanceMode = 'manual'; adv.colorTemperature = clamp(5000, c.colorTemperature.min, c.colorTemperature.max); }
     try {
       // Chrome не разрешает смешивать эти настройки с размером кадра, Safari без них может сбросить размер
       if (Object.keys(adv).length) { await tr.applyConstraints(isIOS ? { ...this.base, advanced: [adv] } : { advanced: [adv] }); if (adv.zoom) this.hwZoom = hw; }
@@ -951,6 +958,7 @@ const Rx = {
     this.stream = stream;
     const v = $('#rxVideo'); v.srcObject = stream; await v.play().catch(() => {});
     if (run !== this.run) return;
+    this.ident?.reset();
     this.setupCamera();
     $('#rxStart').hidden = true; wake(true);
     this.cv.width = this.cv.height = 64;
@@ -1022,6 +1030,7 @@ const Rx = {
   frame(t, viaRaf, run) {
     if (!this.stream || run !== this.run) return;
     const v = $('#rxVideo');
+    if (this.ident) { if (v.readyState >= 2 && v.videoWidth) this.ident.frame(t, v); this.next(run); return; } // «Что мигает»: свой разбор кадра
     if (v.readyState >= 2 && v.videoWidth) {
       const val = this.measure(v);
       if (!(viaRaf && val === this.lastVal)) { this.lastVal = val; this.process(t, val); }

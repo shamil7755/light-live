@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Light Live</title>
 <meta name="theme-color" content="#0b0b10">
+<meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -59,7 +60,7 @@
 
   <!-- МОРЗЕ -->
   <section id="tab-morse" class="tab">
-    <header><h1>Морзе</h1><div class="seg mini" id="mLang"><button data-v="ru" class="sel">RU</button><button data-v="en">EN</button></div></header>
+    <header><h1>Сигналы</h1><div class="seg mini" id="mLang"><button data-v="ru" class="sel">RU</button><button data-v="en">EN</button></div></header>
     <div class="seg subtabs" id="mSub"></div>
     <div class="scroll">
       <div id="m-chat" class="msub">
@@ -107,6 +108,27 @@
         <p class="dim"><b>Рамка:</b> двигайте пальцем, тяните за углы, тапните по огоньку — рамка встанет на него, двойной тап — вернуть. Чем она меньше, тем меньше мешает чужой свет. <b>Зум:</b> двумя пальцами, тап по «1,0×» — сброс.</p>
         <p class="dim" id="rxFarHint" hidden>🌊 <b>Далеко:</b> для слабого огонька в темноте. Передавать Морзе в режиме «Далеко», принимать с опоры. В рамке не должно быть фонарей и луны: они ярче сигнала. Это не замена спасательным средствам.</p>
         <p class="dim">Наведите жёлтую рамку на мигающий свет и держите телефон неподвижно (лучше упереть). Когда свет попадает в рамку, загорается жёлтый кружок в углу. Скорость и точки/тире определяются сами, первые буквы уточняются через пару секунд. Лучше всего в темноте и на скорости передачи 1× или медленнее.</p>
+      </div>
+      <div id="m-id" class="msub" hidden>
+        <div class="seg" id="idMode"></div>
+        <div id="idCamBox"><div id="idCamSlot"></div></div>
+        <div id="idTapBox" hidden>
+          <div class="tkcols" id="idTapCols"></div>
+          <button class="tappad" id="idPad">👆<b>Держите, пока огонь светит</b><small>цвет выберите сверху, повторите рисунок 2–3 раза</small></button>
+        </div>
+        <canvas id="idLine"></canvas>
+        <div class="idnow" id="idNow"></div>
+        <div id="idOut"></div>
+        <label class="lbl">Где вы видите огонь?</label><div class="seg" id="idWhere"></div>
+        <div class="row gap"><button class="btn ghost" id="idReset">Сначала</button><button class="btn ghost" id="idGeo">📍 Маяки рядом</button></div>
+        <div id="idGeoList"></div>
+        <p class="dim">Обведите рамкой один огонь и держите телефон ровно: чем меньше лишнего света, тем точнее. Далёкий огонёк — зум и «🌊 Далеко». Местоположение нужно только чтобы найти маяки поблизости, оно никуда не отправляется.</p>
+        <p class="dim">Это подсказка, а не навигационный прибор: по одному огню бывает несколько ответов.</p>
+      </div>
+      <div id="m-ref" class="msub" hidden>
+        <input type="search" id="refSearch" class="search" placeholder="🔍 Самолёт, маяк, скорая, буй…" autocomplete="off">
+        <div id="refList"></div>
+        <p class="dim">Огоньки на карточках мигают в настоящем ритме. Правила в странах отличаются; маяки — из открытой базы Wikidata.</p>
       </div>
       <div id="m-dec" class="msub" hidden>
         <div class="seg" id="decMode"></div>
@@ -168,14 +190,14 @@
   <button data-tab="torch" class="active"><span>🔦</span>Вспышка</button>
   <button data-tab="screen"><span>⬜</span>Экран</button>
   <button data-tab="modes"><span>✨</span>Режимы</button>
-  <button data-tab="morse"><span>📡</span>Морзе</button>
+  <button data-tab="morse"><span>📡</span>Сигналы</button>
   <button data-tab="more"><span>⚙️</span>Ещё</button>
 </nav>
 
 <!-- Полноэкранная сцена света -->
 <div id="stage" hidden><div id="stageRot">
   <div id="glow"></div>
-  <div id="ticker"><span id="tickerText"></span></div>
+  <div id="ticker"><canvas id="tickerCv"></canvas></div>
   <div id="stageLabel"></div>
   <div id="bubble"><div class="bar"><div id="bubbleFill"></div></div><span id="bubbleTxt"></span></div>
   <div class="stage-ui">
@@ -227,6 +249,8 @@
 </div>
 <div id="toast"></div>
 <script src="app.js"></script>
+<script src="ticker.js"></script>
 <script src="extra.js"></script>
+<script src="signals.js"></script>
 </body>
 </html>

@@ -158,6 +158,7 @@ async function applyRot() {
   const ang = screen.orientation?.angle ?? window.orientation ?? 0;
   stage.style.setProperty('--rot', want === 'landscape' ? '90deg' : (ang === 270 || ang === -90 ? '90deg' : '-90deg'));
   stage.classList.toggle('rot', !!need);
+  const R = $('#stageRot').style; R.width = need ? stage.clientHeight + 'px' : ''; R.height = need ? stage.clientWidth + 'px' : ''; // точный размер, без 100vh
   $('#rotBtn').textContent = ROT_INFO[cfg.rot][0];
 }
 $('#rotBtn').onclick = () => {

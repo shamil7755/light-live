@@ -1,15 +1,20 @@
-const CACHE = 'lightlive-v6';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'extra.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
+const CACHE = 'lightlive-v7';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'ticker.js', 'extra.js', 'signals.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+const FONTS = ['lighthouses.json',"fonts/amatic.woff2","fonts/balsam.woff2","fonts/bubbles.woff2","fonts/caveat.woff2","fonts/comfort.woff2","fonts/dela.woff2","fonts/glitch.woff2","fonts/handjet.woff2","fonts/jbmono.woff2","fonts/kelly.woff2","fonts/lobster.woff2","fonts/marck.woff2","fonts/monts.woff2","fonts/neucha.woff2","fonts/oswald.woff2","fonts/pacifico.woff2","fonts/playfair.woff2","fonts/press.woff2","fonts/rubik.woff2","fonts/rubmono.woff2","fonts/ruslan.woff2","fonts/russo.woff2","fonts/seymour.woff2","fonts/slab.woff2","fonts/sofiaxc.woff2","fonts/stalin.woff2","fonts/tektur.woff2","fonts/unbound.woff2","fonts/vibes.woff2","fonts/wet.woff2","fonts/yeseva.woff2"];
+self.addEventListener('install', e => {
+  // приложение — обязательно; шрифты — по возможности, их сбой не должен мешать обновлению
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES).then(() => Promise.allSettled(FONTS.map(f => c.add(f))))));
+  self.skipWaiting();
+});
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))));
   self.clients.claim();
 });
-// сначала сеть (чтобы обновления приходили), без сети — из кэша
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(
-    fetch(e.request).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }))
-  );
+  const font = e.request.url.includes('/fonts/');
+  const net = () => fetch(e.request).then(r => { if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); } return r; });
+  const old = () => caches.match(e.request, { ignoreSearch: true });
+  // шрифты не меняются — сразу из кэша; остальное сначала из сети (чтобы приходили обновления), без сети — из кэша
+  e.respondWith(font ? old().then(r => r || net()) : net().catch(old));
 });
