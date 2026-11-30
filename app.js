@@ -890,41 +890,90 @@ const showListen = (r, curEl, textEl, ph) => {
 /* --- приёмник: камера смотрит на свет в рамке --- */
 const Rx = {
   L: new MorseListener(), stream: null, cv: document.createElement('canvas'), win: [], state: 0, cand: null, candN: 0,
-  lastVal: -1, now: 0, lastRender: 0, reg: null, regT: 0,
+  lastVal: -1, now: 0, lastRender: 0, reg: null, regT: 0, run: 0, far: false, holdUntil: 0,
+  zoom: 1, hwZoom: 1, caps: {}, zBase: 1, hwBusy: false, hwWant: null,
+  /* --- камера: экспозиция, фокус и зум задаются вместе, иначе одна настройка сбрасывает другую --- */
+  setupCamera() {
+    const tr = this.stream.getVideoTracks()[0];
+    try { this.caps = tr.getCapabilities?.() || {}; } catch { this.caps = {}; }
+    const z = this.caps.zoom; this.zBase = z && z.min >= 50 ? 100 : 1; // некоторые Android считают зум в процентах
+    this.hwZoom = 1; this.hwWant = null; this.setZoom(this.zoom, true);
+  },
+  hwRange() { const z = this.caps.zoom; return z && z.max > z.min ? [Math.max(1, z.min / this.zBase), z.max / this.zBase] : [1, 1]; },
+  maxZoom() { return Math.max(8, Math.min(30, this.hwRange()[1] * 3)); },
+  setZoom(z, force) {
+    this.zoom = clamp(z, 1, this.maxZoom());
+    const [a, b] = this.hwRange(), hw = clamp(this.zoom, a, b);
+    if (force || Math.abs(hw - this.hwZoom) > .02) { this.hwWant = hw; this.pushCamera(); }
+    this.applyView(); this.hold(350);
+  },
+  async pushCamera() {
+    if (this.hwBusy || !this.stream || this.hwWant == null) return;
+    const hw = this.hwWant, tr = this.stream.getVideoTracks()[0], c = this.caps, adv = {}; this.hwWant = null; this.hwBusy = true;
+    if (c.zoom && c.zoom.max > c.zoom.min) adv.zoom = clamp(hw * this.zBase, c.zoom.min, c.zoom.max);
+    // вблизи кадр чуть темнее (вспышка контрастнее); вдали свет слабый, темнить нельзя
+    if (c.exposureCompensation) adv.exposureCompensation = this.far ? clamp(0, c.exposureCompensation.min, c.exposureCompensation.max) : Math.max(c.exposureCompensation.min, -1.5);
+    // вдали фокус на бесконечность: в темноте автофокус «ищет» и размывает огонёк
+    if (this.far && c.focusDistance && (c.focusMode || []).includes('manual')) { adv.focusMode = 'manual'; adv.focusDistance = c.focusDistance.max; }
+    try {
+      // Chrome не разрешает смешивать эти настройки с размером кадра, Safari без них может сбросить размер
+      if (Object.keys(adv).length) { await tr.applyConstraints(isIOS ? { ...this.base, advanced: [adv] } : { advanced: [adv] }); if (adv.zoom) this.hwZoom = hw; }
+    } catch { this.caps = { ...c, zoom: undefined }; this.hwZoom = 1; } // камера отказалась — дальше увеличиваем сами
+    this.hwBusy = false; this.applyView(); this.hold(350);
+    if (this.hwWant != null) this.pushCamera();
+  },
+  /* то, чего не хватает оптике камеры, доувеличиваем сами */
+  applyView() {
+    const k = Math.max(1, this.zoom / this.hwZoom);
+    $('#rxVideo').style.transform = `scale(${this.facing === 'user' ? -k : k}, ${k})`;
+    this.reg = null; this.onView?.();
+  },
+  /* двигают рамку или зум: яркость скачет не из-за сигнала — на это время замер не ведём */
+  hold(ms) { this.holdUntil = performance.now() + ms; this.reg = null; },
+  interrupt(t) {
+    this.win = []; this.cand = null; this.candN = 0; this.state = 0;
+    if (this.L.state) { this.L.state = 0; const a = this.L.segs; if (a.length && !a[a.length - 1].s) a.pop(); this.L.t = t; }
+    if (window.ColorRx) { ColorRx.syms = null; ColorRx.cls = 'K'; ColorRx.cand = null; ColorRx.tSeg = t; }
+    $('#rxLamp').classList.remove('on');
+  },
   async start() {
     if (this.stream) return;
     if (active === 'torch' || (active === 'mode' && Engine.useTorch)) stopAll(); // камеру занимает вспышка
+    const run = ++this.run; // номер запуска: если за время ожидания нажали «Стоп», камеру не оставляем включённой
+    this.base = this.far
+      ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }  // далёкий огонёк — нужны все пиксели
+      : { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } };
+    let stream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-        video: { facingMode: { ideal: this.facing || 'environment' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } } });
-    } catch (e) { toast('⚠️ Нет доступа к камере — разрешите его в настройках браузера'); return; }
-    // чуть темнее экспозиция — фон темнее, вспышка ярче на его фоне
-    try {
-      const tr = this.stream.getVideoTracks()[0], c = tr.getCapabilities?.() || {};
-      if (c.exposureCompensation) await tr.applyConstraints({ advanced: [{ exposureCompensation: Math.max(c.exposureCompensation.min, -1.5) }] });
-    } catch {}
-    const v = $('#rxVideo'); v.srcObject = this.stream; await v.play().catch(() => {});
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: this.facing || 'environment' }, ...this.base } });
+    } catch (e) { if (run === this.run) toast('⚠️ Нет доступа к камере — разрешите его в настройках браузера'); return; }
+    if (run !== this.run) { stream.getTracks().forEach(t => t.stop()); return; }
+    this.stream = stream;
+    const v = $('#rxVideo'); v.srcObject = stream; await v.play().catch(() => {});
+    if (run !== this.run) return;
+    this.setupCamera();
     $('#rxStart').hidden = true; wake(true);
     this.cv.width = this.cv.height = 64;
     this.ctx = this.cv.getContext('2d', { willReadFrequently: true }); this.ctx.imageSmoothingQuality = 'high';
     this.win = []; this.state = 0; this.cand = null; this.candN = 0; this.reg = null;
     this.L.state = 0; this.L.t = performance.now();
-    this.next();
+    this.next(run);
   },
   stop() {
+    this.run++;
     if (!this.stream) return;
     this.stream.getTracks().forEach(t => t.stop()); this.stream = null;
     this.L.stop(this.now || performance.now()); this.state = 0; this.render(true);
     $('#rxVideo').srcObject = null; $('#rxStart').hidden = false; $('#rxLamp').classList.remove('on');
     if (!active) wake(false);
   },
-  next() {
+  next(run) {
     const v = $('#rxVideo');
     if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now, md) => {
       const ct = md.captureTime, t = ct && Math.abs(ct - performance.now()) < 1000 ? ct : (md.expectedDisplayTime || now);
-      this.frame(t, false);
+      this.frame(t, false, run);
     });
-    else requestAnimationFrame(now => this.frame(now, true));
+    else requestAnimationFrame(now => this.frame(now, true, run));
   },
   /* какая часть кадра видна внутри жёлтой рамки (видео обрезано object-fit: cover) */
   region(v) {
@@ -933,11 +982,31 @@ const Rx = {
     const vw = v.videoWidth, vh = v.videoHeight, box = v.getBoundingClientRect(), aim = $('#rxAim').getBoundingClientRect();
     const sc = Math.max(box.width / vw, box.height / vh), ox = (box.width - vw * sc) / 2, oy = (box.height - vh * sc) / 2;
     let r = { x: (aim.left - box.left - ox) / sc, y: (aim.top - box.top - oy) / sc, w: aim.width / sc, h: aim.height / sc };
-    if (!(r.w > 4 && r.h > 4)) r = { x: vw * .33, y: vh * .33, w: vw * .34, h: vh * .34 };
+    if (!(r.w > 2 && r.h > 2)) r = { x: vw * .33, y: vh * .33, w: vw * .34, h: vh * .34 };
+    if (this.facing === 'user') r.x = vw - r.x - r.w; // фронтальная камера показана зеркально
+    r.x = clamp(r.x, 0, vw - 2); r.y = clamp(r.y, 0, vh - 2); r.w = Math.min(r.w, vw - r.x); r.h = Math.min(r.h, vh - r.y);
     this.regT = now; return this.reg = r;
   },
+  /* далёкий огонёк занимает 1–3 пикселя: ищем самое яркое пятнышко 3×3 и вычитаем фон */
+  measureFar(v) {
+    const r = this.region(v), k = Math.min(1, 400 / Math.max(r.w, r.h)), W = Math.max(8, Math.round(r.w * k)), H = Math.max(8, Math.round(r.h * k));
+    if (this.cv.width !== W || this.cv.height !== H) { this.cv.width = W; this.cv.height = H; this.ctx.imageSmoothingQuality = 'high'; }
+    if (!this.lum || this.lum.length !== W * H) this.lum = new Uint8Array(W * H);
+    this.ctx.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, W, H);
+    const d = this.ctx.getImageData(0, 0, W, H).data, L = this.lum; let sum = 0;
+    for (let i = 0, j = 0; j < L.length; i += 4, j++) { const x = (d[i] + 2 * d[i + 1] + d[i + 2]) >> 2; L[j] = x; sum += x; }
+    let best = 0;
+    for (let y = 1; y < H - 1; y++) {
+      const o = y * W; let c0 = L[o - W] + L[o] + L[o + W], c1 = L[o - W + 1] + L[o + 1] + L[o + W + 1];
+      for (let x = 1; x < W - 1; x++) { const c2 = L[o - W + x + 1] + L[o + x + 1] + L[o + W + x + 1], s = c0 + c1 + c2; if (s > best) best = s; c0 = c1; c1 = c2; }
+    }
+    this.rgb = [0, 0, 0];
+    return clamp(best / 9 - sum / L.length, 0, 255);
+  },
   measure(v) {
+    if (this.far) return this.measureFar(v);
     const r = this.region(v);
+    if (this.cv.width !== 64 || this.cv.height !== 64) { this.cv.width = this.cv.height = 64; this.ctx.imageSmoothingQuality = 'high'; }
     this.ctx.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, 64, 64);
     const d = this.ctx.getImageData(0, 0, 64, 64).data, hist = new Uint32Array(256);
     // яркость точки = самый яркий канал (синий/зелёный свет иначе выглядел бы тёмным)
@@ -950,22 +1019,31 @@ const Rx = {
     this.rgb = c ? [R / c, G / c, B / c] : [0, 0, 0];
     return sum / n;
   },
-  frame(t, viaRaf) {
-    if (!this.stream) return;
+  frame(t, viaRaf, run) {
+    if (!this.stream || run !== this.run) return;
     const v = $('#rxVideo');
     if (v.readyState >= 2 && v.videoWidth) {
       const val = this.measure(v);
       if (!(viaRaf && val === this.lastVal)) { this.lastVal = val; this.process(t, val); }
     }
-    this.next();
+    this.next(run);
   },
   process(t, val) {
     this.now = t;
-    if (this.paused) { this.win = []; this.cand = null; this.candN = 0; if (this.state) { this.state = 0; this.L.state = 0; } this.L.t = t; return; }
-    this.win.push([t, val]);
-    while (this.win[0][0] < t - 5000) this.win.shift();
+    if (this.paused || performance.now() < this.holdUntil) { this.interrupt(t); return; }
+    let avgN = 1; const raw = val;
+    if (this.far) { // передача медленная — усредняем ~150 мс, шум камеры гаснет, сигнал остаётся
+      let s = raw, i = this.win.length - 1;
+      while (i >= 0 && this.win[i][0] > t - 150) { s += this.win[i][2]; avgN++; i--; }
+      val = s / avgN;
+    }
+    this.win.push([t, val, raw]);
+    while (this.win[0][0] < t - (this.far ? 8000 : 5000)) this.win.shift();
     let lo = 255, hi = 0; for (const [, x] of this.win) { if (x < lo) lo = x; if (x > hi) hi = x; }
-    const range = hi - lo, ok = range >= 18, thrOn = lo + range * .58, thrOff = lo + range * .42;
+    // какой перепад яркости считать сигналом: вблизи 18 уровней, вдали — заметно больше собственного шума камеры
+    let need = 18;
+    if (this.far) { const df = []; for (let i = 1; i < this.win.length; i++) df.push(Math.abs(this.win[i][2] - this.win[i - 1][2])); need = Math.max(2.5, 11 * (df.length ? median(df) : 1) / Math.sqrt(avgN)); }
+    const range = hi - lo, ok = range >= need && this.win.length > 3, thrOn = lo + range * .58, thrOff = lo + range * .42;
     const want = ok && (this.state ? val > thrOff : val > thrOn) ? 1 : 0;
     // новое состояние принимаем, только если оно держится 2 кадра подряд (отсекаем мерцание)
     if (want !== this.state) {
@@ -975,9 +1053,11 @@ const Rx = {
         if (want) navigator.vibrate?.(12);
       }
     } else { this.cand = null; this.candN = 0; }
-    if (window.ColorRx) ColorRx.feed(t, val, this.rgb, lo, range);
-    $('#rxLevel').style.width = clamp(val / 255) * 100 + '%';
-    $('#rxThr').style.left = clamp(thrOn / 255) * 100 + '%';
+    if (window.ColorRx && !this.far) ColorRx.feed(t, val, this.rgb, lo, range);
+    const full = this.far ? Math.max(12, hi * 1.25) : 255;
+    $('#rxLevel').style.width = clamp(val / full) * 100 + '%';
+    $('#rxThr').style.left = clamp(thrOn / full) * 100 + '%';
+    this.onSignal?.(!ok ? 0 : range < need * 1.8 ? 1 : 2);
     $('#rxLamp').classList.toggle('on', !!this.state);
     $('#rxAim').classList.toggle('weak', !ok);
     this.render();

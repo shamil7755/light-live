@@ -345,13 +345,14 @@ window.ColorRx = {
 };
 
 /* ===== отправка текста светом ===== */
+const FAR_SPEED = .5; // для дали: точка 0,4 с — хватает кадров даже в темноте, когда камера снимает медленно
 let sending = false;
-async function sendLight(text, proto, how, done) {
+async function sendLight(text, proto, how, done, speed = 1) {
   text = text.trim(); if (!text) return;
   const m = proto === 'color' ? colorCodeMode(text) : morseOnceMode(text);
   sending = true;
   // Engine.start сам вызывает stopAll в начале — поэтому «после окончания» назначаем уже после вызова
-  const p = Engine.start(m, { temp: true, target: proto === 'color' ? 'screen' : how, speed: 1, params: {}, onDone: () => {} });
+  const p = Engine.start(m, { temp: true, target: proto === 'color' ? 'screen' : how, speed: proto === 'color' ? 1 : speed, params: {}, onDone: () => {} });
   afterStop = () => { sending = false; done?.(); };
   await p;
   if (active !== 'mode') { const f = afterStop; afterStop = null; sending = false; f && f(); }
@@ -359,19 +360,20 @@ async function sendLight(text, proto, how, done) {
 
 /* ===== подвкладка «Передать» ===== */
 const noTorch = () => isIOS || Torch.supported === false;
-let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', isIOS ? 'screen' : 'both');
+let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', isIOS ? 'screen' : 'both'), txFar = S.get('txFar', 'near');
 function renderTx() {
   seg($('#txProto'), [['morse', '📡 Морзе'], ['color', '⚡ Цветной код']], txProto, v => { txProto = v; S.set('txProto', v); renderTx(); });
   const dis = noTorch() || txProto === 'color';
   if (dis) txHow = 'screen';
   seg($('#txHow'), [['screen', '⬜ Экран'], ['torch', '🔦 Вспышка', dis], ['both', '🔦+⬜ Оба', dis]], txHow, v => { txHow = v; S.set('txHow', v); });
-  $('#txHint').textContent = txProto === 'color'
+  seg($('#txFar'), [['near', '🏠 Обычная'], ['far', '🌊 Далеко', txProto === 'color']], txProto === 'color' ? 'near' : txFar, v => { txFar = v; S.set('txFar', v); renderTx(); });
+  $('#txHint').textContent = txProto !== 'color' && txFar === 'far' ? '🌊 Вдвое медленнее, чтобы слабый огонёк успевали прочитать. Направьте свет точно на собеседника и обоприте телефон. Вспышка ярче экрана.' : txProto === 'color'
     ? '⚡ Цветной код в 3 раза быстрее Морзе и почти без ошибок, но прочитать его может только Light Live на другом телефоне (вкладка «Принять» или «Чат»). Работает только экраном.'
     : '📡 Морзе понимают люди и любые приёмники. Через вспышку передаётся помедленнее, чтобы не было ошибок.';
   $('#txModes').innerHTML = MODES.filter(m => m.morse).map(m => `<button class="mode" data-id="${m.id}"><span class="ic">${m.ic}</span><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`).join('');
 }
 $('#txModes').addEventListener('click', e => { const b = e.target.closest('.mode'); if (b) openSheet(modeById(b.dataset.id)); });
-$('#txGo').onclick = () => { const t = $('#txIn').value; if (!t.trim()) { toast('Напишите текст'); return; } sendLight(t, txProto, txHow, () => toast('✓ Передано')); };
+$('#txGo').onclick = () => { const t = $('#txIn').value; if (!t.trim()) { toast('Напишите текст'); return; } sendLight(t, txProto, txHow, () => toast('✓ Передано'), txFar === 'far' ? FAR_SPEED : 1); };
 
 /* ===== чат светом ===== */
 const chat = { list: S.get('chat', []), how: S.get('chatHow', 'screen'), proto: S.get('chatProto', 'morse'), on: false };
@@ -388,8 +390,9 @@ function renderChatSet() {
   const dis = noTorch();
   if (dis && chat.how === 'torch') chat.how = 'screen';
   seg($('#chatHow'), [['screen', '🤳 Экраном'], ['torch', '🔦 Вспышкой', dis]], chat.how, v => { chat.how = v; S.set('chatHow', v); if (v === 'torch' && chat.proto === 'color') chat.proto = 'morse'; renderChatSet(); chatListen(); });
-  seg($('#chatProto'), [['morse', '📡 Морзе'], ['color', '⚡ Быстрый код', chat.how === 'torch']], chat.proto, v => { chat.proto = v; S.set('chatProto', v); renderChatSet(); });
-  $('#chatHint').innerHTML = (chat.how === 'screen'
+  if (Rx.far && chat.proto === 'color') chat.proto = 'morse'; // цвет далёкого огонька камера не различает
+  seg($('#chatProto'), [['morse', '📡 Морзе'], ['color', '⚡ Быстрый код', chat.how === 'torch' || Rx.far]], chat.proto, v => { chat.proto = v; S.set('chatProto', v); renderChatSet(); });
+  $('#chatHint').innerHTML = Rx.far ? '🌊 <b>Далеко:</b> передаю вдвое медленнее, ловлю слабый огонёк. Обведите его рамкой, телефон обоприте. ' + (chat.how === 'screen' ? 'Экран и фронтальная камера смотрят на собеседника.' : 'Вспышка и основная камера смотрят на собеседника.') + ' <a href="#" id="chatClear">Очистить чат</a>' : (chat.how === 'screen'
     ? '🤳 Держите телефоны <b>экранами друг к другу</b> (20–60 см). Передаёт экран, принимает фронтальная камера.'
     : '🔦 Направьте телефоны <b>задними камерами друг на друга</b>. Передаёт вспышка, принимает основная камера.')
     + (chat.proto === 'color' ? ' ⚡ Быстрый код читает только Light Live.' : '') + ' <a href="#" id="chatClear">Очистить чат</a>';
@@ -415,7 +418,7 @@ function chatSend() {
   sendLight(t, chat.proto, chat.how, () => {
     msg.st = 'ok'; saveChat(); renderChat();
     setTimeout(() => { Rx.paused = false; if (chat.on) chatListen(); }, 700);
-  });
+  }, Rx.far ? FAR_SPEED : 1);
 }
 $('#chatSend').onclick = chatSend;
 $('#chatIn').addEventListener('keydown', e => { if (e.key === 'Enter') chatSend(); });
@@ -438,21 +441,95 @@ Rx.render = function (force) {
 };
 
 /* ===== камера: одна на «Принять» и «Чат» ===== */
-const syncFlip = () => { $('#rxVideo').classList.toggle('mirror', Rx.facing === 'user'); };
-$('#rxFlip').onclick = () => { Rx.facing = Rx.facing === 'user' ? 'environment' : 'user'; syncFlip(); if (Rx.stream) { Rx.stop(); Rx.start(); } };
+const syncFlip = () => { Rx.zoom = 1; Rx.hwZoom = 1; Rx.applyView(); };
+const restartRx = () => { if (Rx.stream) { Rx.stop(); Rx.start(); } };
+$('#rxFlip').onclick = () => { Rx.facing = Rx.facing === 'user' ? 'environment' : 'user'; syncFlip(); restartRx(); };
+
+/* ===== рамка-прицел: двигать и менять размер; зум камеры двумя пальцами ===== */
+const AIM_DEF = { rx: { x: .32, y: .26, w: .36, h: .48 }, chat: { x: .39, y: .15, w: .22, h: .7 } };
+const aimKey = () => $('#cam').classList.contains('mini') ? 'chat' : 'rx';
+const aims = { rx: S.get('aim_rx', AIM_DEF.rx), chat: S.get('aim_chat', AIM_DEF.chat) };
+function drawAim() {
+  const a = aims[aimKey()], s = $('#rxAim').style;
+  s.left = a.x * 100 + '%'; s.top = a.y * 100 + '%'; s.width = a.w * 100 + '%'; s.height = a.h * 100 + '%';
+  Rx.reg = null;
+}
+function setAim(a, done) {
+  const b = $('#cam').getBoundingClientRect(), mw = 26 / b.width, mh = 26 / b.height; // мельче 26 px пальцем уже не ухватить
+  const w = clamp(a.w, mw, 1), h = clamp(a.h, mh, 1);
+  aims[aimKey()] = { w, h, x: clamp(a.x, 0, 1 - w), y: clamp(a.y, 0, 1 - h) };
+  drawAim(); Rx.hold(350);
+  if (done) S.set('aim_' + aimKey(), aims[aimKey()]);
+}
+(() => {
+  const cam = $('#cam'), pts = new Map(); let g = null, lastTap = 0;
+  const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const pos = e => { const b = cam.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top, W: b.width, H: b.height }; };
+  cam.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    const p = pos(e); pts.set(e.pointerId, p); try { cam.setPointerCapture(e.pointerId); } catch {}
+    if (pts.size === 2) { if (g?.a0) { aims[aimKey()] = g.a0; drawAim(); } g = { kind: 'zoom', d0: dist(), z0: Rx.zoom }; return; }
+    if (pts.size > 2) return;
+    const a = aims[aimKey()], L = a.x * p.W, T = a.y * p.H, Rr = L + a.w * p.W, B = T + a.h * p.H;
+    const inside = p.x > L - 6 && p.x < Rr + 6 && p.y > T - 6 && p.y < B + 6;
+    const core = Math.abs(p.x - (L + Rr) / 2) < (Rr - L) * .25 && Math.abs(p.y - (T + B) / 2) < (B - T) * .25;
+    const cx = Math.abs(p.x - L) < Math.abs(p.x - Rr) ? 'w' : 'e', cy = Math.abs(p.y - T) < Math.abs(p.y - B) ? 'n' : 's';
+    const near = Math.hypot(p.x - (cx === 'w' ? L : Rr), p.y - (cy === 'n' ? T : B)) < 30;
+    g = { kind: near && !core ? cy + cx : inside ? 'move' : 'out', p0: p, a0: { ...a }, moved: false };
+  });
+  cam.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId) || !g) return;
+    const p = pos(e); pts.set(e.pointerId, p);
+    if (g.kind === 'zoom') { if (pts.size === 2 && g.d0 > 10) Rx.setZoom(g.z0 * dist() / g.d0); return; }
+    const dx = (p.x - g.p0.x) / p.W, dy = (p.y - g.p0.y) / p.H;
+    if (!g.moved && Math.hypot(p.x - g.p0.x, p.y - g.p0.y) < 5) return;
+    g.moved = true; if (g.kind === 'out') return;
+    const A = g.a0, mw = 26 / p.W, mh = 26 / p.H;
+    if (g.kind === 'move') { setAim({ ...A, x: A.x + dx, y: A.y + dy }); return; }
+    let { x, y, w, h } = A;
+    if (g.kind[1] === 'w') { x = clamp(A.x + dx, 0, A.x + A.w - mw); w = A.x + A.w - x; } else w = clamp(A.w + dx, mw, 1 - A.x);
+    if (g.kind[0] === 'n') { y = clamp(A.y + dy, 0, A.y + A.h - mh); h = A.y + A.h - y; } else h = clamp(A.h + dy, mh, 1 - A.y);
+    setAim({ x, y, w, h });
+  });
+  const up = e => {
+    if (!pts.delete(e.pointerId) || !g) return;
+    if (g.kind === 'zoom') { if (!pts.size) g = null; return; } // пока не убраны оба пальца, рамку не двигаем
+    if (g.moved) setAim(aims[aimKey()], true);
+    else if (e.type === 'pointerup') {
+      const now = Date.now(), p = g.p0, A = g.a0;
+      if (now - lastTap < 320) { lastTap = 0; setAim({ ...AIM_DEF[aimKey()] }, true); } // двойной тап — рамка как была
+      else { lastTap = now; if (g.kind === 'out') setAim({ ...A, x: p.x / p.W - A.w / 2, y: p.y / p.H - A.h / 2 }, true); } // тап по огоньку — рамка туда
+    }
+    g = null;
+  };
+  cam.addEventListener('pointerup', up); cam.addEventListener('pointercancel', up);
+  cam.addEventListener('gesturestart', e => e.preventDefault());
+  cam.addEventListener('wheel', e => { e.preventDefault(); Rx.setZoom(Rx.zoom * Math.exp(-e.deltaY / 400)); }, { passive: false });
+  Rx.onView = () => { $('#rxZoom').textContent = Rx.zoom.toFixed(1).replace('.', ',') + '×'; $('#rxZoom').classList.toggle('on', Rx.zoom > 1.01); };
+  $('#rxZoom').onclick = () => Rx.setZoom(1);
+})();
+
+/* ===== дальний приём: слабый огонёк ночью ===== */
+Rx.far = S.get('rxFar', false);
+const renderFar = () => { $('#rxFar').classList.toggle('on', Rx.far); $('#rxFarHint').hidden = !Rx.far; };
+$('#rxFar').onclick = () => {
+  Rx.far = !Rx.far; S.set('rxFar', Rx.far); renderFar(); restartRx(); renderChatSet();
+  toast(Rx.far ? '🌊 Далеко: ловим слабый огонёк. Обведите его рамкой, телефон обоприте' : 'Обычный приём — вблизи');
+};
+Rx.onSignal = q => { const t = ['нет сигнала', 'сигнал слабый', 'сигнал хороший'][q], el = $('#rxSig'); if (el.textContent !== t) { el.textContent = t; el.dataset.q = q; } };
 let morseSub = 'chat';
 window.onMorseSub = (v, listen = true) => {
   morseSub = v; chat.on = v === 'chat' && listen;
   const cam = $('#cam');
-  if (v === 'chat') { $('#chatCamSlot').appendChild(cam); cam.classList.add('mini'); Rx.reg = null; renderChat(); renderChatSet(); chatListen(); }
-  else if (v === 'rx') { $('#camHome').after(cam); cam.classList.remove('mini'); Rx.reg = null; if (Rx.facing === 'user' && !Rx.stream) { Rx.facing = 'environment'; syncFlip(); } }
+  if (v === 'chat') { $('#chatCamSlot').appendChild(cam); cam.classList.add('mini'); drawAim(); renderChat(); renderChatSet(); chatListen(); }
+  else if (v === 'rx') { $('#camHome').after(cam); cam.classList.remove('mini'); drawAim(); if (Rx.facing === 'user' && !Rx.stream) { Rx.facing = 'environment'; syncFlip(); } }
   if (v === 'tx') renderTx();
 };
 document.querySelector('nav button[data-tab="morse"]').addEventListener('click', () => onMorseSub(morseSub));
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => { if (b.dataset.tab !== 'morse') chat.on = false; }));
 
 /* ===== запуск ===== */
-renderArea(); renderModes(); renderTimers(); renderChat(); renderChatSet(); renderTx(); onMorseSub('chat', false);
+renderFar(); Rx.applyView(); renderArea(); renderModes(); renderTimers(); renderChat(); renderChatSet(); renderTx(); onMorseSub('chat', false);
 (() => { // незавершённый будильник после перезапуска приложения
   const p = S.get('pending', null);
   if (p && modeById(p.id)) { if (p.at > Date.now()) schedule(p.id, p.at); else if (Date.now() - p.at < 10 * 60000) Engine.start(modeById(p.id)); else S.set('pending', null); }
