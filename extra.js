@@ -196,6 +196,7 @@ let afterStop = null;
 const _stopAll = stopAll;
 stopAll = function () {
   _stopAll();
+  applyArea(glow); // передача светила всем экраном — возвращаем выбранную область
   try { screen.orientation?.unlock?.(); } catch {}
   stage.classList.remove('rot');
   if (afterStop) { const f = afterStop; afterStop = null; setTimeout(f, 0); }
@@ -342,7 +343,7 @@ function ccDecode(syms) {
   return txt;
 }
 function colorCodeMode(text) {
-  const syms = ccEncode(text), pre = .6, start = .45, n = syms.length, tail = 1.2, total = pre + start + n * CC_UNIT + tail;
+  const syms = ccEncode(text), pre = .6, start = .45, n = syms.length, total = pre + start + n * CC_UNIT + .8;
   return { id: '_cc', name: '⚡ Цветной код', noSpeed: true, screenOnly: true, full: true, f: (t, st, p, rt) => {
     if (rt >= total) return { l: 0, done: true };
     if (rt < pre) return { l: 0 };
@@ -354,15 +355,7 @@ function colorCodeMode(text) {
 }
 function morseOnceMode(text) {
   const items = morseItems(text), total = items.reduce((a, x) => a + x[1], 0) * U / 1000, f = seq(items, U);
-  return { id: '_tx', name: '📡 Передача Морзе', morse: true, full: true, f: (t, st, p, rt) => {
-    const k = rt > 0 ? t / rt : 1;
-    const ts = t - 0.7 * k;
-    if (ts < 0) return { l: 0 };
-    if (ts >= total + 3.6) return { l: 0, done: true };
-    if (ts >= total) return { l: 0 };
-    const r = f(ts);
-    return { ...r, c: '#ffffff' };
-  }};
+  return { id: '_tx', name: '📡 Передача Морзе', morse: true, full: true, f: t => t >= total ? { l: 0, done: true } : { ...f(t), c: '#ffffff' } };
 }
 /* приёмник цветного кода: следит за цветом света в рамке параллельно с Морзе */
 window.ColorRx = {
@@ -420,8 +413,8 @@ async function sendLight(text, proto, how, done, speed = 1) {
 }
 
 /* ===== подвкладка «Передать» ===== */
-const noTorch = () => Torch.supported === false;
-let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', Torch.supported === false ? 'screen' : 'both'), txFar = S.get('txFar', 'near');
+const noTorch = () => Torch.unusable();
+let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', isIOS ? 'screen' : 'both'), txFar = S.get('txFar', 'near');
 function renderTx() {
   seg($('#txProto'), [['morse', '📡 Морзе'], ['color', '⚡ Цветной код']], txProto, v => { txProto = v; S.set('txProto', v); renderTx(); });
   const dis = noTorch() || txProto === 'color';

@@ -1,4 +1,4 @@
-const CACHE = 'lightlive-v9';
+const CACHE = 'lightlive-v10';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'ticker.js', 'extra.js', 'signals.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const FONTS = ['lighthouses.json',"fonts/amatic.woff2","fonts/balsam.woff2","fonts/bubbles.woff2","fonts/caveat.woff2","fonts/comfort.woff2","fonts/dela.woff2","fonts/glitch.woff2","fonts/handjet.woff2","fonts/jbmono.woff2","fonts/kelly.woff2","fonts/lobster.woff2","fonts/marck.woff2","fonts/monts.woff2","fonts/neucha.woff2","fonts/oswald.woff2","fonts/pacifico.woff2","fonts/playfair.woff2","fonts/press.woff2","fonts/rubik.woff2","fonts/rubmono.woff2","fonts/ruslan.woff2","fonts/russo.woff2","fonts/seymour.woff2","fonts/slab.woff2","fonts/sofiaxc.woff2","fonts/stalin.woff2","fonts/tektur.woff2","fonts/unbound.woff2","fonts/vibes.woff2","fonts/wet.woff2","fonts/yeseva.woff2"];
 self.addEventListener('install', e => {
