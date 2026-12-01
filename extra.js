@@ -321,9 +321,20 @@ function ccEncode(text) {
   }
   return out;
 }
+/* принятые цвета [цвет, сколько мс держался] → ряд символов; −1 — символ потерян (но место его известно) */
+function ccFix(list) {
+  const U = CC_UNIT * 1000, a = [], out = [];
+  for (const [s, d] of list) {
+    if (d < .4 * U && a.length) { a[a.length - 1][1] += d; continue; } // мимолётный «цвет» на стыке двух вспышек — не символ
+    if (a.length && a[a.length - 1][0] === s) a[a.length - 1][1] += d; else a.push([s, d]);
+  }
+  // соседние вспышки всегда разного цвета; если цвет держался вдвое дольше — между ними потерялась вспышка
+  for (const [s, d] of a) { out.push(s); for (let k = Math.round(d / U); k > 1; k--) out.push(-1); }
+  return out;
+}
 function ccDecode(syms) {
   let prev = 3, tr = [], txt = '';
-  for (const s of syms) { tr.push((s - prev - 1 + 8) % 4); prev = s; }
+  for (const s of syms) { tr.push(s < 0 || prev < 0 ? 3 : (s - prev - 1 + 8) % 4); prev = s; }
   for (let i = 0; i + 3 < tr.length; i += 4) {
     const q = tr.slice(i, i + 4); txt += q.includes(3) ? '?' : (CC_ALPH[q[0] * 27 + q[1] * 9 + q[2] * 3 + q[3]] || '?');
   }
@@ -331,8 +342,8 @@ function ccDecode(syms) {
   return txt;
 }
 function colorCodeMode(text) {
-  const syms = ccEncode(text), pre = .6, start = .45, n = syms.length, total = pre + start + n * CC_UNIT + .8;
-  return { id: '_cc', name: '⚡ Цветной код', noSpeed: true, screenOnly: true, f: (t, st, p, rt) => {
+  const syms = ccEncode(text), pre = .6, start = .45, n = syms.length, tail = 1.2, total = pre + start + n * CC_UNIT + tail;
+  return { id: '_cc', name: '⚡ Цветной код', noSpeed: true, screenOnly: true, full: true, f: (t, st, p, rt) => {
     if (rt >= total) return { l: 0, done: true };
     if (rt < pre) return { l: 0 };
     if (rt < pre + start) return { l: 1, c: '#ffffff', label: '' };
@@ -343,35 +354,53 @@ function colorCodeMode(text) {
 }
 function morseOnceMode(text) {
   const items = morseItems(text), total = items.reduce((a, x) => a + x[1], 0) * U / 1000, f = seq(items, U);
-  return { id: '_tx', name: '📡 Передача Морзе', morse: true, f: t => t >= total ? { l: 0, done: true } : f(t) };
+  return { id: '_tx', name: '📡 Передача Морзе', morse: true, full: true, f: (t, st, p, rt) => {
+    const k = rt > 0 ? t / rt : 1;
+    const ts = t - 0.7 * k;
+    if (ts < 0) return { l: 0 };
+    if (ts >= total + 3.6) return { l: 0, done: true };
+    if (ts >= total) return { l: 0 };
+    const r = f(ts);
+    return { ...r, c: '#ffffff' };
+  }};
 }
-/* приёмник цветного кода: следит за цветом в рамке параллельно с Морзе */
+/* приёмник цветного кода: следит за цветом света в рамке параллельно с Морзе */
 window.ColorRx = {
-  cls: 'K', cand: null, candN: 0, candT: 0, tSeg: 0, syms: null,
-  feed(t, val, rgb, lo, range) {
-    let c = 'K';
-    // во время сообщения нет тёмных пауз, окно в 5 с «забывает» чёрный — держим уровень, замеченный перед началом
-    if (this.cls !== 'K' && this.r0) { lo = this.lo0; range = this.r0; }
-    if (range >= 25 && val > lo + range * .4) {
-      const [r, g, b] = rgb, mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-      c = mn / mx > .6 ? 'W' : r >= g && r >= b ? 'R' : g >= b ? 'G' : 'B';
-    }
+  cls: 'K', cand: null, candN: 0, candT: 0, tSeg: 0, syms: null, wref: null, wacc: null, sure: false,
+  reset(t = 0) { this.cls = 'K'; this.cand = null; this.candN = 0; this.candT = t; this.tSeg = t; this.syms = null; this.wref = null; this.wacc = null; this.sure = false; },
+  /* какой это цвет. Когда известно, каким камера видит белый (стартовая вспышка), сравниваем с ним:
+     тёплый или холодный оттенок камеры и пересвет тогда не путают цвета */
+  classify(rgb) {
+    let [r, g, b] = rgb; const w = this.wref;
+    if (w) { r /= w[0]; g /= w[1]; b /= w[2]; }
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    return mx <= 0 || (mx - mn) / mx < (w ? .22 : .4) ? 'W' : r >= g && r >= b ? 'R' : g >= b ? 'G' : 'B';
+  },
+  feed(t, lit, rgb) {
+    const c = lit ? this.classify(rgb) : 'K';
+    if (c === 'W' && this.cls === 'W' && !this.syms) { const a = this.wacc || (this.wacc = [0, 0, 0, 0]); a[0] += rgb[0]; a[1] += rgb[1]; a[2] += rgb[2]; a[3]++; }
     if (c === this.cls) {
       this.cand = null;
-      if (c !== 'K' && t - this.tSeg > 2500) { this.syms = null; this.r0 = 0; } // просто ровный свет, не передача
+      if (c !== 'K' && this.syms && t - this.tSeg > 2500) { this.syms = null; this.wref = null; } // просто ровный свет, не передача
       return;
     }
     if (this.cand !== c) { this.cand = c; this.candT = t; this.candN = 0; }
-    if (++this.candN < 2) return;
+    if (++this.candN < 2 || t - this.candT < 25) return; // цвет держится 2 кадра подряд
     const prev = this.cls, d = this.candT - this.tSeg;
     this.cls = c; this.tSeg = this.candT; this.cand = null;
-    if (prev === 'K') { this.lo0 = lo; this.r0 = range; }
-    if (this.syms && prev !== 'K') this.syms.push(CC_CLS.indexOf(prev));
-    if (!this.syms && prev === 'W' && d >= 280 && c !== 'K') this.syms = [];
-    if (c === 'K' && this.syms) {
-      const txt = ccDecode(this.syms).trim(); this.syms = null;
-      const a = Rx.L.segs; if (a.length && a[a.length - 1].s && a[a.length - 1].d > 900) Rx.L.dropLast();
-      if (txt) { Rx.L.done += txt + ' '; Rx.L.onText?.(txt, 'color'); Rx.render(true); }
+    if (this.syms && prev !== 'K') { this.syms.push([CC_CLS.indexOf(prev), d]); if (this.syms.length >= 3) this.sure = true; }
+    // начало сообщения: белая вспышка не короче 0,28 с, после неё сразу цвет
+    if (!this.syms && prev === 'W' && d >= 280 && c !== 'K') {
+      this.syms = []; const a = this.wacc;
+      if (a && a[3] >= 3) { const m = Math.max(a[0], a[1], a[2]) || 1; this.wref = [Math.max(.2, a[0] / m), Math.max(.2, a[1] / m), Math.max(.2, a[2] / m)]; }
+    }
+    if (prev === 'K' || c !== 'W') this.wacc = null;
+    if (c === 'K') {
+      const s = this.syms, sure = this.sure; this.syms = null; this.wref = null; this.sure = false;
+      if (s && sure) {
+        const txt = ccDecode(ccFix(s)).trim();
+        if (txt) { Rx.L.done += txt + ' '; Rx.L.onText?.(txt, 'color'); Rx.render(true); }
+      }
     }
   }
 };
@@ -391,8 +420,8 @@ async function sendLight(text, proto, how, done, speed = 1) {
 }
 
 /* ===== подвкладка «Передать» ===== */
-const noTorch = () => isIOS || Torch.supported === false;
-let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', isIOS ? 'screen' : 'both'), txFar = S.get('txFar', 'near');
+const noTorch = () => Torch.supported === false;
+let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', Torch.supported === false ? 'screen' : 'both'), txFar = S.get('txFar', 'near');
 function renderTx() {
   seg($('#txProto'), [['morse', '📡 Морзе'], ['color', '⚡ Цветной код']], txProto, v => { txProto = v; S.set('txProto', v); renderTx(); });
   const dis = noTorch() || txProto === 'color';
@@ -466,7 +495,7 @@ Rx.render = function (force) {
   if (!chat.on || this.lastRender === before) return;
   const r = this.L.view(this.stream ? this.now : performance.now()), g = $('#chatGhost');
   if (!g) return;
-  const cs = ColorRx.syms;
+  const cs = ColorRx.sure && ColorRx.syms ? ccFix(ColorRx.syms) : null;
   const s = cs ? '⚡ ' + ccDecode(cs.slice(0, cs.length - cs.length % 4)) + '…' // идёт цветной код — показываем буквы по мере приёма
     : ((r.session || '') + (r.pending ? ' ' + pretty(r.pending) : '')).trim();
   g.hidden = !s; if (s) { g.firstChild.textContent = '✍️ ' + s; }

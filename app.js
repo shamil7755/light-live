@@ -24,7 +24,7 @@ const Torch = {
   hasTorch(t) { try { return !!(t && t.getCapabilities && t.getCapabilities().torch); } catch { return false; } },
   async init() {
     if (this.track) return true;
-    if (isIOS || !navigator.mediaDevices?.getUserMedia) { this.supported = false; return false; }
+    if (!navigator.mediaDevices?.getUserMedia) { this.supported = false; return false; }
     try {
       let s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
       let t = s.getVideoTracks()[0];
@@ -50,7 +50,7 @@ const Torch = {
     this.want = v;
     if (!this.track || this.busy || v === this.on) return;
     this.busy = true;
-    try { await this.track.applyConstraints({ advanced: [{ torch: v }] }); this.on = v; } catch {}
+    try { await this.track.applyConstraints({ advanced: [{ torch: v }] }); this.on = v; } catch { this.supported = false; torchFail(); }
     this.busy = false;
     if (this.track && this.want !== this.on) this.apply(this.want);
   },
@@ -411,7 +411,7 @@ async function toggleTorch() {
 }
 function torchFail() {
   updateTorchInfo();
-  toast(isIOS ? '🍎 iPhone не разрешает сайтам включать вспышку. Используйте «Экран» 👉' : '⚠️ Вспышка недоступна: разрешите доступ к камере (нужен Chrome на Android)', 4000);
+  toast('⚠️ Вспышка не включилась: нужен iOS 17.5 или новее и доступ к камере', 4000);
 }
 gestures($('#torchArea'), {
   get: () => cfg.torchLvl,
@@ -473,7 +473,7 @@ function bubble(v) {
 gestures(stage, {
   get: () => Engine.mode?.ticker ? cfg.ticker.size / TK_MAX : active === 'screen' ? cfg.screenLvl : cfg.master,
   set: v => {
-    if (locked) return;
+    if (locked || Engine.mode?.full) return;
     if (Engine.mode?.ticker) { Ticker.setSize(v * TK_MAX); return; } // у бегущей строки свайп меняет размер букв
     if (active === 'screen') { cfg.screenLvl = v; glow.style.opacity = v; }
     else if (active === 'mode' && Engine.useScreen) cfg.master = v;
@@ -523,12 +523,13 @@ const Engine = {
     if (m.morse && this.useTorch) this.speed = Math.min(this.speed, .75);
     this.t0 = performance.now(); this.prev = 0;
     wake(true); startTimer(opt.temp ? 0 : cfg.timer);
+    if (m.full) applyArea(glow, { shape: 'full' });
     const loop = () => {
       if (!this.mode) return;
       const rt = (performance.now() - this.t0) / 1000;
       const r = this.mode.f(rt * this.speed, this.st, this.p, rt) || {};
       const l = clamp(r.l ?? 0);
-      if (this.useScreen && !m.ticker) { glow.style.background = r.c || cfg.screenColor; glow.style.opacity = l * cfg.master; }
+      if (this.useScreen && !m.ticker) { glow.style.background = r.c || cfg.screenColor; glow.style.opacity = l * (m.full ? 1 : cfg.master); }
       if (this.useTorch) Torch.setLevel(r.torch ?? l);
       if (cfg.vibrate && l > .5 && this.prev <= .5) navigator.vibrate?.(35);
       this.prev = l;
@@ -654,10 +655,7 @@ function renderTimerSeg() { timerSeg($('#timerSeg')); }
 if ('vibrate' in navigator) { $('#vibChk').checked = cfg.vibrate; $('#vibChk').onchange = e => { cfg.vibrate = e.target.checked; save('vibrate'); }; }
 else { $('#vibCard').hidden = true; cfg.vibrate = false; }
 function updateTorchInfo() {
-  $('#torchInfo').textContent = isIOS
-    ? 'На iPhone Apple запрещает сайтам управлять вспышкой. Все режимы работают через свет экрана.'
-    : Torch.supported === false ? 'Вспышка недоступна. Проверьте разрешение камеры для сайта и используйте Chrome.'
-    : Torch.supported ? '✅ Вспышка работает.' : 'Нажмите кнопку на вкладке «Вспышка», чтобы проверить (браузер спросит доступ к камере — это нужно для вспышки, снимков не делается).';
+  $('#torchInfo').textContent = Torch.supported === false ? 'Вспышка не включилась: нужен iOS 17.5 или новее и доступ к камере' : Torch.supported ? '✅ Вспышка работает.' : 'Нажмите кнопку на вкладке «Вспышка», чтобы проверить (браузер спросит доступ к камере — это нужно для вспышки, снимков не делается).';
 }
 navigator.getBattery?.().then(b => {
   const upd = () => {
@@ -829,7 +827,7 @@ function decodeSegs(segs, lang, prior, final, human) {
   }
   let pending = '';
   if (marks.length) { if (final) flush(); else pending = marks.map(d => d < e.markThr ? '.' : '-').join(''); }
-  return { text, pending, e };
+  return { text, pending, e, n: a.reduce((k, x) => k + (x.s && !x.live ? 1 : 0), 0) };
 }
 /* буква по длительностям; если такого кода нет — чиним самое сомнительное место */
 function readLetter(marks, gaps, e, lang) {
@@ -856,7 +854,7 @@ function readLetter(marks, gaps, e, lang) {
 }
 class MorseListener {
   constructor(human) { this.human = !!human; this.clear(); }
-  clear() { this.done = ''; this.segs = []; this.state = 0; this.t = 0; this.D = 0; }
+  clear() { this.done = ''; this.segs = []; this.state = 0; this.t = 0; this.D = 0; this.mute = false; }
   get prior() { return S.get('mUnit', 200); }
   breakMs() { return Math.max(3500, 12 * (this.D || this.prior)); }
   edge(s, t) {
@@ -870,15 +868,22 @@ class MorseListener {
   close() {
     if (this.segs.length) {
       const r = decodeSegs(this.segs, mLang, this.prior, true, this.human);
-      const tx = r.text.trim(); if (tx) { this.done += tx + ' '; this.onText?.(tx); }
+      // камера: одна-единственная вспышка — это не сообщение, а случайный блик или включили свет
+      const tx = !this.human && r.n < 2 ? '' : r.text.trim(); if (tx) { this.done += tx + ' '; this.onText?.(tx); }
       if (this.segs.length >= 7 && !this.human) S.set('mUnit', Math.round(clamp(r.e.u, 40, 1500)));
     }
     this.segs = [];
   }
+  /* идущая вспышка оказалась не Морзе (это цветной код) — как будто её не было */
+  cancel() {
+    if (!this.state) return;
+    this.state = 0; this.mute = false;
+    const a = this.segs; if (a.length && !a[a.length - 1].s) this.t -= a.pop().d;
+  }
   view(now) {
     if (!this.state && this.segs.length && now - this.t > this.breakMs()) this.close();
     const segs = this.segs.slice();
-    if (this.segs.length || this.state) segs.push({ s: this.state, d: Math.max(0, now - this.t), live: true });
+    if ((this.segs.length || this.state) && !(this.mute && this.state)) segs.push({ s: this.state, d: Math.max(0, now - this.t), live: true });
     if (!segs.length) return { text: this.done, pending: '', D: this.D };
     const r = decodeSegs(segs, mLang, this.prior, false, this.human); this.D = r.e.u;
     return { text: this.done + r.text, session: r.text, pending: r.pending, D: r.e.u };
@@ -895,8 +900,8 @@ const showListen = (r, curEl, textEl, ph) => {
 /* --- приёмник: камера смотрит на свет в рамке --- */
 const Rx = {
   L: new MorseListener(), stream: null, cv: document.createElement('canvas'), win: [], state: 0, cand: null, candN: 0,
-  lastVal: -1, now: 0, lastRender: 0, reg: null, regT: 0, run: 0, far: false, holdUntil: 0,
-  zoom: 1, hwZoom: 1, caps: {}, zBase: 1, hwBusy: false, hwWant: null,
+  lastVal: -1, now: 0, lastRender: 0, reg: null, regT: 0, run: 0, far: false, holdUntil: 0, sn: null, fv: null, rgb: [0, 0, 0], colorSeen: false,
+  zoom: 1, hwZoom: 1, caps: {}, zBase: 1, hwBusy: false, hwWant: null, rxStarted: false,
   /* --- камера: экспозиция, фокус и зум задаются вместе, иначе одна настройка сбрасывает другую --- */
   setupCamera() {
     const tr = this.stream.getVideoTracks()[0];
@@ -938,9 +943,10 @@ const Rx = {
   /* двигают рамку или зум: яркость скачет не из-за сигнала — на это время замер не ведём */
   hold(ms) { this.holdUntil = performance.now() + ms; this.reg = null; },
   interrupt(t) {
-    this.win = []; this.cand = null; this.candN = 0; this.state = 0;
+    this.resetSense(); this.cand = null; this.candN = 0; this.state = 0; this.colorSeen = false;
     if (this.L.state) { this.L.state = 0; const a = this.L.segs; if (a.length && !a[a.length - 1].s) a.pop(); this.L.t = t; }
-    if (window.ColorRx) { ColorRx.syms = null; ColorRx.cls = 'K'; ColorRx.cand = null; ColorRx.tSeg = t; }
+    this.L.mute = false;
+    if (window.ColorRx) ColorRx.reset(t);
     $('#rxLamp').classList.remove('on');
   },
   async start() {
@@ -963,8 +969,9 @@ const Rx = {
     $('#rxStart').hidden = true; wake(true);
     this.cv.width = this.cv.height = 64;
     this.ctx = this.cv.getContext('2d', { willReadFrequently: true }); this.ctx.imageSmoothingQuality = 'high';
-    this.win = []; this.state = 0; this.cand = null; this.candN = 0; this.reg = null;
-    this.L.state = 0; this.L.t = performance.now();
+    this.resetSense(); this.state = 0; this.cand = null; this.candN = 0; this.reg = null; this.colorSeen = false;
+    this.L.state = 0; this.L.mute = false; this.L.t = performance.now();
+    if (window.ColorRx) ColorRx.reset(this.L.t);
     this.next(run);
   },
   stop() {
@@ -995,80 +1002,184 @@ const Rx = {
     r.x = clamp(r.x, 0, vw - 2); r.y = clamp(r.y, 0, vh - 2); r.w = Math.min(r.w, vw - r.x); r.h = Math.min(r.h, vh - r.y);
     this.regT = now; return this.reg = r;
   },
-  /* далёкий огонёк занимает 1–3 пикселя: ищем самое яркое пятнышко 3×3 и вычитаем фон */
-  measureFar(v) {
-    const r = this.region(v), k = Math.min(1, 400 / Math.max(r.w, r.h)), W = Math.max(8, Math.round(r.w * k)), H = Math.max(8, Math.round(r.h * k));
+  /* ===== как приёмник видит свет =====
+     Вблизи рамка делится на 16×16 клеток. У каждой клетки своя «темнота» (lo) и свой «свет» (hi);
+     сигнал — насколько клетки, которые мигают сильнее всех, сейчас ближе к своему свету, чем к темноте.
+     Что это даёт:
+     · лампа, окно или блик в рамке не мешают — они не мигают;
+     · камера сама темнит кадр, когда свет горит, и светлит в паузах: фон «мигает наоборот» и в расчёт не идёт;
+     · медленное изменение яркости сигналом не считается — только резкое. */
+  resetSense() { this.sn = null; this.fv = null; this.win = []; },
+  senseNear(d, t) {
+    let s = this.sn;
+    if (!s) s = this.sn = { v: new Float32Array(256), p: new Float32Array(256), lo: new Float32Array(256), hi: new Float32Array(256), cov: new Float32Array(256), n: new Float32Array(256), pp: new Float32Array(256), jm: new Float32Array(256), ld: new Float32Array(256), h: new Uint16Array(64), top: [], w: 0, t, noise: 1.5, first: true };
+    const { v, p, pp, jm, ld, lo, hi, cov, n, h, top } = s, dt = clamp(t - s.t, 0, 250); s.t = t;
+    pp.set(p); p.set(v);
+    // яркость клетки 4×4 точки = самый светлый из четырёх её квадратиков 2×2 (сдвиг огонька на точку-другую ничего не меняет);
+    // яркость точки = самый яркий канал, иначе синий и зелёный свет выглядели бы тёмными
+    let sig = 0;
+    for (let cy = 0, c = 0; cy < 16; cy++) for (let cx = 0; cx < 16; cx++, c++) {
+      let best = 0;
+      for (let b = 0; b < 4; b++) {
+        const o = ((cy * 4 + (b & 2)) * 64 + cx * 4 + (b & 1) * 2) * 4;
+        const q = Math.max(d[o], d[o + 1], d[o + 2]) + Math.max(d[o + 4], d[o + 5], d[o + 6]) + Math.max(d[o + 256], d[o + 257], d[o + 258]) + Math.max(d[o + 260], d[o + 261], d[o + 262]);
+        if (q > best) best = q;
+      }
+      v[c] = best / 4; sig += best * (c % 7 + 1);
+    }
+    if (s.first) { s.first = false; lo.set(v); hi.set(v); p.set(v); pp.set(v); }
+    // шум камеры: типичный скачок яркости клетки от кадра к кадру
+    h.fill(0); for (let c = 0; c < 256; c++) h[Math.min(63, Math.abs(v[c] - p[c]) * 4 | 0)]++;
+    let acc = 0, mi = 0; while (mi < 63 && (acc += h[mi]) < 128) mi++;
+    s.noise += clamp(1.05 * (mi + .5) / 4 - s.noise, -.15 * s.noise, .04 * s.noise + .02);
+    // настоящая вспышка меняет яркость клетки рывком, за один-два кадра; дрожание рук двигает картинку плавно.
+    // Клетка идёт в расчёт, только если в ней был такой рывок (jm) — иначе края предметов «мигали» бы сами
+    const ref = dt < 25 ? pp : p, keep = this.state ? 1 : Math.exp(-dt / 4000); // пока свет горит, рывок не забываем: цветной код светит без пауз
+    for (let c = 0; c < 256; c++) { const x = v[c]; if (x < lo[c]) lo[c] = x; if (x > hi[c]) hi[c] = x; const j = Math.abs(x - ref[c]); jm[c] = j > jm[c] ? j : jm[c] * keep; }
+    // «темнотой» клетки считаем самую светлую темноту среди соседей: если рядом всегда светло, то светлеет клетка
+    // не от вспышки, а оттого что светлый сосед на неё наехал
+    let mMax = 0;
+    for (let cy = 0, c = 0; cy < 16; cy++) for (let cx = 0; cx < 16; cx++, c++) {
+      let b = lo[c];
+      for (let y = cy > 0 ? -1 : 0; y <= (cy < 15 ? 1 : 0); y++) for (let x = cx > 0 ? -1 : 0; x <= (cx < 15 ? 1 : 0); x++) { const q = lo[c + y * 16 + x]; if (q > b) b = q; }
+      ld[c] = b;
+      const m = hi[c] - b; n[c] = m > 0 ? clamp((v[c] - b) / m) : 0;
+      if (m > mMax && jm[c] >= .4 * m) mMax = m;
+    }
+    const need = Math.max(18, 9 * s.noise), ok = mMax >= need, cut = Math.max(need, .5 * mMax);
+    top.length = 0;
+    for (let c = 0; c < 256; c++) { const m = hi[c] - ld[c]; if (m >= cut && jm[c] >= .4 * m && cov[c] > -.3 * s.w) top.push(n[c]); }
+    let S = 0;
+    if (ok && top.length) { top.sort((a, b) => b - a); const K = Math.ceil(top.length / 4); for (let i = 0; i < K; i++) S += top[i]; S /= K; }
+    // память: «свет» клетки забывается за несколько секунд; «темнота» в паузах подтягивается за медленными изменениями,
+    // а пока свет горит — не трогается (цветной код светит без пауз хоть минуту)
+    const lam = Math.exp(-dt / 3000), kHi = 1 - Math.exp(-dt / 4000), slew = .1 * dt, on = this.state, creep = !on && S < .3;
+    s.w = s.w * lam + .25;
+    for (let c = 0; c < 256; c++) {
+      const x = v[c], m = hi[c] - ld[c];
+      cov[c] = cov[c] * lam + (ok && m >= need ? (n[c] - .5) * (S - .5) : 0); // мигает вместе с сигналом (+) или наоборот (−)
+      if (creep && x > lo[c]) lo[c] = Math.min(x, lo[c] + slew);
+      if (x < hi[c]) hi[c] = on ? Math.max(x, hi[c] - slew) : hi[c] - (hi[c] - x) * kHi;
+    }
+    // цвет света — для быстрого цветного кода: точки, которые сейчас светятся; по возможности не выбитые в белое
+    let R = 0, G = 0, B = 0, k = 0, R2 = 0, G2 = 0, B2 = 0, k2 = 0;
+    if (ok && S > .2) for (let c = 0; c < 256; c++) {
+      const up = v[c] - lo[c]; if (up < 12 || up < .35 * (hi[c] - lo[c])) continue;
+      const o0 = ((c >> 4) * 256 + (c & 15) * 4) * 4, base = .8 * lo[c], thr = lo[c] + .5 * up;
+      for (let j = 0; j < 16; j++) {
+        const o = o0 + ((j >> 2) * 64 + (j & 3)) * 4, r = d[o], g = d[o + 1], b = d[o + 2], mx = Math.max(r, g, b);
+        if (mx < thr) continue;
+        const a = Math.max(0, r - base), e = Math.max(0, g - base), f = Math.max(0, b - base);
+        R2 += a; G2 += e; B2 += f; k2++;
+        if (mx < 250) { R += a; G += e; B += f; k++; }
+      }
+    }
+    this.rgb = k >= Math.max(6, .04 * k2) ? [R / k, G / k, B / k] : k2 ? [R2 / k2, G2 / k2, B2 / k2] : [0, 0, 0];
+    return { val: S, on: .5, off: .35, ok, q: !ok ? 0 : mMax < need * 1.8 ? 1 : 2, bar: S, thr: .5, sig };
+  },
+  /* Вдали огонёк занимает 1–3 точки кадра. Пока не знаем, где он, берём самое яркое пятнышко 3×3 во всей рамке.
+     Одновременно у каждой точки копится разброс яркости: где он заметно больше шума — там и мигает.
+     Найдя это место, меряем только его: шум остальной рамки и ровные огни рядом больше не мешают. */
+  pushWin(win, t, raw) {
+    let s = raw, n = 1, i = win.length - 1;
+    while (i >= 0 && win[i][0] > t - 150) { s += win[i][2]; n++; i--; } // передача медленная — усредняем ~150 мс
+    win.push([t, s / n, raw]); while (win[0][0] < t - 8000) win.shift();
+    return n;
+  },
+  senseFar(v, t) {
+    const r = this.region(v), k = Math.min(1, 400 / Math.max(r.w, r.h)), W = Math.max(8, Math.round(r.w * k)), H = Math.max(8, Math.round(r.h * k)), n = W * H;
     if (this.cv.width !== W || this.cv.height !== H) { this.cv.width = W; this.cv.height = H; this.ctx.imageSmoothingQuality = 'high'; }
-    if (!this.lum || this.lum.length !== W * H) this.lum = new Uint8Array(W * H);
+    if (!this.lum || this.lum.length !== n) this.lum = new Uint8Array(n);
     this.ctx.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, W, H);
     const d = this.ctx.getImageData(0, 0, W, H).data, L = this.lum; let sum = 0;
-    for (let i = 0, j = 0; j < L.length; i += 4, j++) { const x = (d[i] + 2 * d[i + 1] + d[i + 2]) >> 2; L[j] = x; sum += x; }
-    let best = 0;
-    for (let y = 1; y < H - 1; y++) {
-      const o = y * W; let c0 = L[o - W] + L[o] + L[o + W], c1 = L[o - W + 1] + L[o + 1] + L[o + W + 1];
-      for (let x = 1; x < W - 1; x++) { const c2 = L[o - W + x + 1] + L[o + x + 1] + L[o + W + x + 1], s = c0 + c1 + c2; if (s > best) best = s; c0 = c1; c1 = c2; }
+    for (let i = 0, j = 0; j < n; i += 4, j++) { const x = (d[i] + 2 * d[i + 1] + d[i + 2]) >> 2; L[j] = x; sum += x; }
+    const mean = sum / n; this.rgb = [0, 0, 0];
+    let f = this.fv;
+    if (!f || f.W !== W || f.H !== H) { f = this.fv = { W, H, mu: Float32Array.from(L), va: new Float32Array(n), t, t0: t, k: 0, cand: -1, lock: -1, lockT: 0, wC: [] }; this.win = []; }
+    const dt = clamp(t - f.t, 0, 250), q = 1 - Math.exp(-dt / 2500), mu = f.mu, va = f.va; f.t = t;
+    let vs = 0;
+    for (let j = 0; j < n; j++) { const e = L[j] - mu[j]; mu[j] += q * e; const x = va[j] + q * (e * e - va[j]); va[j] = x; vs += x; }
+    const near = (a, b) => a >= 0 && b >= 0 && Math.abs(a % W - b % W) <= 1 && Math.abs((a / W | 0) - (b / W | 0)) <= 1;
+    const wv = o => 4 * va[o] + 2 * (va[o - 1] + va[o + 1] + va[o - W] + va[o + W]) + va[o - W - 1] + va[o - W + 1] + va[o + W - 1] + va[o + W + 1];
+    if (++f.k % 6 === 0 && t - f.t0 > 600 && W > 8 && H > 8) {
+      // край яркого неподвижного огня тоже «мигает» — от дрожания рук; его выдаёт сосед: ярче и спокойнее
+      const edge = o => { for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { const j = o + y * W + x; if (j >= 0 && j < n && mu[j] > mu[o] + 25 && va[j] < .3 * va[o]) return true; } return false; };
+      let bw = 0, bi = -1;
+      for (let y = 2; y < H - 2; y++) for (let x = 2, o = y * W + 2; x < W - 2; x++, o++) { const w = wv(o); if (w > bw && !edge(o)) { bw = w; bi = o; } }
+      const noise = 16 * vs / n, good = bi >= 0 && bw > 1.9 * noise;
+      if (!good) { f.cand = -1; f.wC = []; } else if (!near(bi, f.cand)) { f.cand = bi; f.wC = []; }
+      if (f.lock >= 0) { if (wv(f.lock) > 1.3 * noise) f.lockT = t; else if (t - f.lockT > 30000) { f.lock = -1; this.win = []; } }
+      if (good && !near(f.cand, f.lock) && f.wC.length && t - f.wC[0][0] > 1000 && (f.lock < 0 || bw > 1.5 * wv(f.lock)) && this.L.segs.length === 0 && this.L.done.length > 0) {
+        let noLamp = true;
+        for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) { const j = f.cand + y * W + x; if (j >= 0 && j < n && mu[j] > 200) { noLamp = false; break; } }
+        if (noLamp) { f.lock = f.cand; f.lockT = t; this.win = f.wC; f.wC = []; }
+      }
     }
-    this.rgb = [0, 0, 0];
-    return clamp(best / 9 - sum / L.length, 0, 255);
+    const local = c => {
+      const cx = c % W, cy = c / W | 0; let b = 0;
+      for (let y = Math.max(1, cy - 1); y <= Math.min(H - 2, cy + 1); y++) for (let x = Math.max(1, cx - 1); x <= Math.min(W - 2, cx + 1); x++) {
+        const o = y * W + x, q = L[o - W - 1] + L[o - W] + L[o - W + 1] + L[o - 1] + L[o] + L[o + 1] + L[o + W - 1] + L[o + W] + L[o + W + 1]; if (q > b) b = q;
+      }
+      return clamp(b / 9 - mean, 0, 255);
+    };
+    let raw;
+    if (f.lock >= 0) raw = local(f.lock);
+    else {
+      let best = 0;
+      for (let y = 1; y < H - 1; y++) {
+        const o = y * W; let c0 = L[o - W] + L[o] + L[o + W], c1 = L[o - W + 1] + L[o + 1] + L[o + W + 1];
+        for (let x = 1; x < W - 1; x++) { const c2 = L[o - W + x + 1] + L[o + x + 1] + L[o + W + x + 1], q = c0 + c1 + c2; if (q > best) best = q; c0 = c1; c1 = c2; }
+      }
+      raw = clamp(best / 9 - mean, 0, 255);
+    }
+    if (f.cand >= 0 && !near(f.cand, f.lock)) this.pushWin(f.wC, t, local(f.cand));
+    const avgN = this.pushWin(this.win, t, raw), win = this.win, val = win[win.length - 1][1];
+    let lo = 255, hi = 0; for (const [, x] of win) { if (x < lo) lo = x; if (x > hi) hi = x; }
+    // какой перепад считать сигналом: заметно больше собственного шума камеры
+    const df = []; for (let i = 1; i < win.length; i++) df.push(Math.abs(win[i][2] - win[i - 1][2]));
+    const need = Math.max(2.5, 11 * (df.length ? median(df) : 1) / Math.sqrt(avgN)), range = hi - lo, ok = range >= need && win.length > 3, full = Math.max(12, hi * 1.25);
+    return { val, on: lo + range * .58, off: lo + range * .42, ok, q: !ok ? 0 : range < need * 1.8 ? 1 : 2, bar: val / full, thr: (lo + range * .58) / full, sig: raw };
   },
-  measure(v) {
-    if (this.far) return this.measureFar(v);
+  measure(v, t) {
+    if (this.far) return this.senseFar(v, t);
     const r = this.region(v);
     if (this.cv.width !== 64 || this.cv.height !== 64) { this.cv.width = this.cv.height = 64; this.ctx.imageSmoothingQuality = 'high'; }
     this.ctx.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, 64, 64);
-    const d = this.ctx.getImageData(0, 0, 64, 64).data, hist = new Uint32Array(256);
-    // яркость точки = самый яркий канал (синий/зелёный свет иначе выглядел бы тёмным)
-    for (let i = 0; i < d.length; i += 4) hist[Math.max(d[i], d[i + 1], d[i + 2])]++;
-    const need = 123; let sum = 0, n = 0, cut = 255; // средняя яркость 3% самых ярких точек
-    for (let b = 255; b >= 0 && n < need; b--) { const k = Math.min(hist[b], need - n); sum += k * b; n += k; cut = b; }
-    // цвет этих же точек — для быстрого цветного кода
-    let R = 0, G = 0, B = 0, c = 0;
-    for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i + 1], d[i + 2]) >= cut) { R += d[i]; G += d[i + 1]; B += d[i + 2]; c++; }
-    this.rgb = c ? [R / c, G / c, B / c] : [0, 0, 0];
-    return sum / n;
+    return this.senseNear(this.ctx.getImageData(0, 0, 64, 64).data, t);
   },
   frame(t, viaRaf, run) {
     if (!this.stream || run !== this.run) return;
     const v = $('#rxVideo');
     if (this.ident) { if (v.readyState >= 2 && v.videoWidth) this.ident.frame(t, v); this.next(run); return; } // «Что мигает»: свой разбор кадра
     if (v.readyState >= 2 && v.videoWidth) {
-      const val = this.measure(v);
-      if (!(viaRaf && val === this.lastVal)) { this.lastVal = val; this.process(t, val); }
+      const m = this.measure(v, t);
+      if (!(viaRaf && m.sig === this.lastVal)) { this.lastVal = m.sig; this.process(t, m); }
     }
     this.next(run);
   },
-  process(t, val) {
+  process(t, m) {
     this.now = t;
     if (this.paused || performance.now() < this.holdUntil) { this.interrupt(t); return; }
-    let avgN = 1; const raw = val;
-    if (this.far) { // передача медленная — усредняем ~150 мс, шум камеры гаснет, сигнал остаётся
-      let s = raw, i = this.win.length - 1;
-      while (i >= 0 && this.win[i][0] > t - 150) { s += this.win[i][2]; avgN++; i--; }
-      val = s / avgN;
-    }
-    this.win.push([t, val, raw]);
-    while (this.win[0][0] < t - (this.far ? 8000 : 5000)) this.win.shift();
-    let lo = 255, hi = 0; for (const [, x] of this.win) { if (x < lo) lo = x; if (x > hi) hi = x; }
-    // какой перепад яркости считать сигналом: вблизи 18 уровней, вдали — заметно больше собственного шума камеры
-    let need = 18;
-    if (this.far) { const df = []; for (let i = 1; i < this.win.length; i++) df.push(Math.abs(this.win[i][2] - this.win[i - 1][2])); need = Math.max(2.5, 11 * (df.length ? median(df) : 1) / Math.sqrt(avgN)); }
-    const range = hi - lo, ok = range >= need && this.win.length > 3, thrOn = lo + range * .58, thrOff = lo + range * .42;
-    const want = ok && (this.state ? val > thrOff : val > thrOn) ? 1 : 0;
+    const want = m.ok && m.val > (this.state ? m.off : m.on) ? 1 : 0;
     // новое состояние принимаем, только если оно держится 2 кадра подряд (отсекаем мерцание)
     if (want !== this.state) {
       if (this.cand === null) this.cand = t;
       if (++this.candN >= 2) {
-        this.state = want; this.L.edge(want, this.cand); this.cand = null; this.candN = 0;
-        if (want) navigator.vibrate?.(12);
+        this.state = want;
+        if (want) { this.colorSeen = false; this.L.mute = false; this.L.edge(1, this.cand); navigator.vibrate?.(12); }
+        else if (this.colorSeen) this.L.cancel(); // это был цветной код, а не тире Морзе
+        else this.L.edge(0, this.cand);
+        this.cand = null; this.candN = 0;
       }
     } else { this.cand = null; this.candN = 0; }
-    if (window.ColorRx && !this.far) ColorRx.feed(t, val, this.rgb, lo, range);
-    const full = this.far ? Math.max(12, hi * 1.25) : 255;
-    $('#rxLevel').style.width = clamp(val / full) * 100 + '%';
-    $('#rxThr').style.left = clamp(thrOn / full) * 100 + '%';
-    this.onSignal?.(!ok ? 0 : range < need * 1.8 ? 1 : 2);
+    if (window.ColorRx && !this.far) { ColorRx.feed(t, m.ok && m.val > .2, this.rgb); if (ColorRx.sure) this.colorSeen = this.L.mute = true; }
+    // свет горит ровно дольше 4 с — это не сигнал: принимаем его за новую «темноту»
+    if (this.state && t - this.L.t > 4200 && !(window.ColorRx && ColorRx.syms)) this.resetSense();
+    $('#rxLevel').style.width = clamp(m.bar) * 100 + '%';
+    $('#rxThr').style.left = clamp(m.thr) * 100 + '%';
+    this.onSignal?.(m.q);
     $('#rxLamp').classList.toggle('on', !!this.state);
-    $('#rxAim').classList.toggle('weak', !ok);
+    $('#rxAim').classList.toggle('weak', !m.ok);
     this.render();
   },
   render(force) {
