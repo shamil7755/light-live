@@ -20,11 +20,11 @@ function noise(x) { const i = Math.floor(x), f = x - i, h = n => { n = Math.sin(
 
 /* ===== вспышка камеры ===== */
 const Torch = {
-  track: null, stream: null, supported: null, on: false, busy: false, want: false, level: 0, timer: 0,
+  track: null, stream: null, supported: null, on: false, busy: false, want: false, level: 0, timer: 0, bad: 0, err: null,
   hasTorch(t) { try { return !!(t && t.getCapabilities && t.getCapabilities().torch); } catch { return false; } },
   async init() {
     if (this.track) return true;
-    if (!navigator.mediaDevices?.getUserMedia) { this.supported = false; return false; }
+    if (!navigator.mediaDevices?.getUserMedia) return this.fail('none');
     try {
       let s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
       let t = s.getVideoTracks()[0];
@@ -41,17 +41,29 @@ const Torch = {
           } catch {}
         }
       }
-      if (!t) { this.supported = false; return false; }
-      this.stream = s; this.track = t; this.supported = true; this.on = false;
+      if (!t) return this.fail('none');
+      this.stream = s; this.track = t; this.supported = true; this.on = false; this.bad = 0; this.err = null;
+      if (isIOS) S.set('torchOk', true);
       return true;
-    } catch (e) { this.supported = false; this.err = e.name; return false; }
+    } catch (e) { return this.fail(e.name); }
+  },
+  fail(why) { this.supported = false; this.err = why; if (isIOS) S.set('torchOk', false); return false; },
+  /* на iPhone вспышка сайтам доступна только с iOS 17.5: пока она хоть раз не включилась, в режимах её не предлагаем */
+  unusable() { return this.supported === false || (this.supported == null && isIOS && S.get('torchOk', null) !== true); },
+  /* камера есть, а вспышку включить не даёт */
+  refuse() {
+    this.fail('refused'); this.release();
+    if (active === 'torch') stopAll(); else if (active === 'mode' && Engine.useTorch) { Engine.useTorch = false; Engine.useScreen = true; }
+    torchFail();
   },
   async apply(v) {
     this.want = v;
     if (!this.track || this.busy || v === this.on) return;
     this.busy = true;
-    try { await this.track.applyConstraints({ advanced: [{ torch: v }] }); this.on = v; } catch { this.supported = false; torchFail(); }
+    let ok = true;
+    try { await this.track.applyConstraints({ advanced: [{ torch: v }] }); this.on = v; this.bad = 0; } catch { ok = false; }
     this.busy = false;
+    if (!ok && ++this.bad >= 3) { this.refuse(); return; }
     if (this.track && this.want !== this.on) this.apply(this.want);
   },
   /* яркость 0..1: 100% — постоянный свет, между — быстрые мигания (ШИМ) */
@@ -69,7 +81,7 @@ const Torch = {
   },
   release() {
     clearTimeout(this.timer); this.timer = 0; this.level = 0; this.want = false;
-    if (this.track) { try { this.track.applyConstraints({ advanced: [{ torch: false }] }); } catch {} }
+    if (this.track) { try { this.track.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {}); } catch {} }
     this.stream?.getTracks().forEach(t => t.stop());
     this.track = null; this.stream = null; this.on = false;
   }
@@ -406,12 +418,14 @@ async function toggleTorch() {
   stopAll();
   const ok = await Torch.init();
   if (!ok) { torchFail(); return; }
+  $('#torchHint').innerHTML = TORCH_HINT;
   active = 'torch'; Torch.setLevel(cfg.torchLvl); wake(true); startTimer(cfg.timer); renderTorch();
   if (cfg.torchLvl < .97) toast('Ниже 100% яркость регулируется быстрым миганием');
 }
 function torchFail() {
   updateTorchInfo();
-  toast('⚠️ Вспышка не включилась: нужен iOS 17.5 или новее и доступ к камере', 4000);
+  const denied = Torch.err === 'NotAllowedError' || Torch.err === 'SecurityError';
+  toast(denied ? '⚠️ Вспышка недоступна: разрешите сайту доступ к камере' : isIOS ? '🍎 Вспышка не включилась: на iPhone нужен iOS 17.5 или новее. Используйте «Экран» 👉' : '⚠️ Вспышка недоступна: разрешите доступ к камере (нужен Chrome на Android)', 4000);
 }
 gestures($('#torchArea'), {
   get: () => cfg.torchLvl,
@@ -515,7 +529,7 @@ const Engine = {
     active = 'mode';
     if (!opt.temp) { cfg.last = m.id; save('last'); cfg.uses[m.id] = (cfg.uses[m.id] || 0) + 1; save('uses'); renderLast(); renderModes(); }
     showStage(m.name);
-    $('#stageHint').textContent = this.useScreen ? 'Двойной тап — выключить · свайп — яркость' : 'Светит вспышка · двойной тап — выключить';
+    $('#stageHint').textContent = m.full ? (this.useScreen ? 'Идёт передача · двойной тап — остановить' : 'Передаёт вспышка · двойной тап — остановить') : this.useScreen ? 'Двойной тап — выключить · свайп — яркость' : 'Светит вспышка · двойной тап — выключить';
     if (m.ticker) Ticker.start((this.p.text || ' ').trim() || ' ', cfg.speeds[m.id] || 1);
     glow.style.opacity = 0;
     this.speed = opt.speed || (m.noSpeed ? 1 : (cfg.speeds[m.id] || 1));
@@ -523,7 +537,7 @@ const Engine = {
     if (m.morse && this.useTorch) this.speed = Math.min(this.speed, .75);
     this.t0 = performance.now(); this.prev = 0;
     wake(true); startTimer(opt.temp ? 0 : cfg.timer);
-    if (m.full) applyArea(glow, { shape: 'full' });
+    if (m.full) window.applyArea?.(glow, { shape: 'full' }); // передача светит всем экраном, какой бы ни была выбранная «область света»
     const loop = () => {
       if (!this.mode) return;
       const rt = (performance.now() - this.t0) / 1000;
@@ -629,7 +643,7 @@ function openSheet(m) {
   $('#shSpeedWrap').hidden = !!m.noSpeed;
   const sp = cfg.speeds[m.id] || 1; $('#shSpeed').value = sp; $('#shSpeedV').textContent = sp + '×';
   $('#shTargetWrap').hidden = !!m.screenOnly;
-  const noT = isIOS || Torch.supported === false;
+  const noT = Torch.unusable();
   if (noT && cfg.target !== 'screen') cfg.target = 'screen';
   seg($('#shTarget'), [['torch', '🔦 Вспышка', noT], ['screen', '⬜ Экран'], ['both', '🔦+⬜ Оба', noT]], cfg.target, v => { cfg.target = v; save('target'); });
   $('#sheet').hidden = false;
@@ -655,7 +669,7 @@ function renderTimerSeg() { timerSeg($('#timerSeg')); }
 if ('vibrate' in navigator) { $('#vibChk').checked = cfg.vibrate; $('#vibChk').onchange = e => { cfg.vibrate = e.target.checked; save('vibrate'); }; }
 else { $('#vibCard').hidden = true; cfg.vibrate = false; }
 function updateTorchInfo() {
-  $('#torchInfo').textContent = Torch.supported === false ? 'Вспышка не включилась: нужен iOS 17.5 или новее и доступ к камере' : Torch.supported ? '✅ Вспышка работает.' : 'Нажмите кнопку на вкладке «Вспышка», чтобы проверить (браузер спросит доступ к камере — это нужно для вспышки, снимков не делается).';
+  $('#torchInfo').textContent = Torch.supported === false ? (isIOS ? 'Вспышка не включилась. На iPhone сайты управляют вспышкой только с iOS 17.5; проверьте и доступ к камере. Все режимы работают через свет экрана.' : 'Вспышка недоступна. Проверьте разрешение камеры для сайта и используйте Chrome.') : Torch.supported ? '✅ Вспышка работает.' : 'Нажмите кнопку на вкладке «Вспышка», чтобы проверить (браузер спросит доступ к камере — это нужно для вспышки, снимков не делается).';
 }
 navigator.getBattery?.().then(b => {
   const upd = () => {
@@ -854,11 +868,12 @@ function readLetter(marks, gaps, e, lang) {
 }
 class MorseListener {
   constructor(human) { this.human = !!human; this.clear(); }
-  clear() { this.done = ''; this.segs = []; this.state = 0; this.t = 0; this.D = 0; this.mute = false; }
+  clear() { this.done = ''; this.segs = []; this.state = 0; this.t = 0; this.D = 0; this.mute = false; this.late = 0; }
   get prior() { return S.get('mUnit', 200); }
   breakMs() { return Math.max(3500, 12 * (this.D || this.prior)); }
   edge(s, t) {
     if (s === this.state) return;
+    if (s && !this.segs.length && this.late && t - this.late > 1500) this.late = 0;
     const d = t - this.t;
     if (s) { if (this.segs.length) { if (d > this.breakMs()) this.close(); else this.segs.push({ s: 0, d }); } }
     else if (d > 4000) this.close(); // долгий ровный свет — это не сигнал
@@ -869,7 +884,10 @@ class MorseListener {
     if (this.segs.length) {
       const r = decodeSegs(this.segs, mLang, this.prior, true, this.human);
       // камера: одна-единственная вспышка — это не сообщение, а случайный блик или включили свет
-      const tx = !this.human && r.n < 2 ? '' : r.text.trim(); if (tx) { this.done += tx + ' '; this.onText?.(tx); }
+      let tx = !this.human && r.n < 2 ? '' : r.text.trim();
+      if (tx && this.late) tx = '…' + tx.slice(1); // огонёк нашёлся, когда передача уже шла: первый знак принят не целиком
+      if (tx) { this.done += tx + ' '; this.onText?.(tx); }
+      this.late = 0;
       if (this.segs.length >= 7 && !this.human) S.set('mUnit', Math.round(clamp(r.e.u, 40, 1500)));
     }
     this.segs = [];
@@ -886,7 +904,8 @@ class MorseListener {
     if ((this.segs.length || this.state) && !(this.mute && this.state)) segs.push({ s: this.state, d: Math.max(0, now - this.t), live: true });
     if (!segs.length) return { text: this.done, pending: '', D: this.D };
     const r = decodeSegs(segs, mLang, this.prior, false, this.human); this.D = r.e.u;
-    return { text: this.done + r.text, session: r.text, pending: r.pending, D: r.e.u };
+    const tx = this.late && r.text.trim() ? '…' + r.text.trimStart().slice(1) : r.text;
+    return { text: this.done + tx, session: tx, pending: r.pending, D: r.e.u };
   }
   dropLast() { const a = this.segs; if (a.length && a[a.length - 1].s) a.pop(); if (a.length && !a[a.length - 1].s) a.pop();
   }
@@ -901,7 +920,7 @@ const showListen = (r, curEl, textEl, ph) => {
 const Rx = {
   L: new MorseListener(), stream: null, cv: document.createElement('canvas'), win: [], state: 0, cand: null, candN: 0,
   lastVal: -1, now: 0, lastRender: 0, reg: null, regT: 0, run: 0, far: false, holdUntil: 0, sn: null, fv: null, rgb: [0, 0, 0], colorSeen: false,
-  zoom: 1, hwZoom: 1, caps: {}, zBase: 1, hwBusy: false, hwWant: null, rxStarted: false,
+  zoom: 1, hwZoom: 1, caps: {}, zBase: 1, hwBusy: false, hwWant: null,
   /* --- камера: экспозиция, фокус и зум задаются вместе, иначе одна настройка сбрасывает другую --- */
   setupCamera() {
     const tr = this.stream.getVideoTracks()[0];
@@ -1012,22 +1031,23 @@ const Rx = {
   resetSense() { this.sn = null; this.fv = null; this.win = []; },
   senseNear(d, t) {
     let s = this.sn;
-    if (!s) s = this.sn = { v: new Float32Array(256), p: new Float32Array(256), lo: new Float32Array(256), hi: new Float32Array(256), cov: new Float32Array(256), n: new Float32Array(256), pp: new Float32Array(256), jm: new Float32Array(256), ld: new Float32Array(256), h: new Uint16Array(64), top: [], w: 0, t, noise: 1.5, first: true };
-    const { v, p, pp, jm, ld, lo, hi, cov, n, h, top } = s, dt = clamp(t - s.t, 0, 250); s.t = t;
+    if (!s) s = this.sn = { v: new Float32Array(256), p: new Float32Array(256), lo: new Float32Array(256), hi: new Float32Array(256), cov: new Float32Array(256), n: new Float32Array(256), pp: new Float32Array(256), jm: new Float32Array(256), ld: new Float32Array(256), M: new Uint8Array(4096), Q: new Uint16Array(4096), u: new Float32Array(256), ulo: new Float32Array(256), uhi: new Float32Array(256), h: new Uint16Array(64), top: [], w: 0, t, tLow: t, noise: 1.5, first: true };
+    const { v, p, pp, jm, ld, lo, hi, cov, n, h, top, u, ulo, uhi } = s, dt = clamp(t - s.t, 0, 250); s.t = t;
     pp.set(p); p.set(v);
     // яркость клетки 4×4 точки = самый светлый из четырёх её квадратиков 2×2 (сдвиг огонька на точку-другую ничего не меняет);
     // яркость точки = самый яркий канал, иначе синий и зелёный свет выглядели бы тёмными
     let sig = 0;
+    const M = s.M, Q = s.Q;
+    for (let i = 0, o = 0; i < 4096; i++, o += 4) { const r = d[o], g = d[o + 1], b = d[o + 2]; M[i] = r > g ? (r > b ? r : b) : (g > b ? g : b); }
+    for (let y = 0, i = 0; y < 63; y++, i++) for (let x = 0; x < 63; x++, i++) Q[i] = M[i] + M[i + 1] + M[i + 64] + M[i + 65];
     for (let cy = 0, c = 0; cy < 16; cy++) for (let cx = 0; cx < 16; cx++, c++) {
       let best = 0;
-      for (let b = 0; b < 4; b++) {
-        const o = ((cy * 4 + (b & 2)) * 64 + cx * 4 + (b & 1) * 2) * 4;
-        const q = Math.max(d[o], d[o + 1], d[o + 2]) + Math.max(d[o + 4], d[o + 5], d[o + 6]) + Math.max(d[o + 256], d[o + 257], d[o + 258]) + Math.max(d[o + 260], d[o + 261], d[o + 262]);
-        if (q > best) best = q;
-      }
+      const y0 = Math.max(0, cy * 4 - 2), y1 = Math.min(62, cy * 4 + 4), x0 = Math.max(0, cx * 4 - 2), x1 = Math.min(62, cx * 4 + 4);
+      for (let y = y0; y <= y1; y++) for (let i = y * 64 + x0, e = y * 64 + x1; i <= e; i++) if (Q[i] > best) best = Q[i];
       v[c] = best / 4; sig += best * (c % 7 + 1);
+      const o = cy * 256 + cx * 4; u[c] = Math.max(Q[o], Q[o + 2], Q[o + 128], Q[o + 130]) / 4; // а для цвета — клетка строго в своих границах
     }
-    if (s.first) { s.first = false; lo.set(v); hi.set(v); p.set(v); pp.set(v); }
+    if (s.first) { s.first = false; lo.set(v); hi.set(v); p.set(v); pp.set(v); ulo.set(u); uhi.set(u); }
     // шум камеры: типичный скачок яркости клетки от кадра к кадру
     h.fill(0); for (let c = 0; c < 256; c++) h[Math.min(63, Math.abs(v[c] - p[c]) * 4 | 0)]++;
     let acc = 0, mi = 0; while (mi < 63 && (acc += h[mi]) < 128) mi++;
@@ -1041,31 +1061,38 @@ const Rx = {
     let mMax = 0;
     for (let cy = 0, c = 0; cy < 16; cy++) for (let cx = 0; cx < 16; cx++, c++) {
       let b = lo[c];
-      for (let y = cy > 0 ? -1 : 0; y <= (cy < 15 ? 1 : 0); y++) for (let x = cx > 0 ? -1 : 0; x <= (cx < 15 ? 1 : 0); x++) { const q = lo[c + y * 16 + x]; if (q > b) b = q; }
+      for (let y = Math.max(-2, -cy); y <= Math.min(2, 15 - cy); y++) for (let x = Math.max(-2, -cx); x <= Math.min(2, 15 - cx); x++) { const q = lo[c + y * 16 + x]; if (q > b) b = q; }
       ld[c] = b;
       const m = hi[c] - b; n[c] = m > 0 ? clamp((v[c] - b) / m) : 0;
       if (m > mMax && jm[c] >= .4 * m) mMax = m;
     }
-    const need = Math.max(18, 9 * s.noise), ok = mMax >= need, cut = Math.max(need, .5 * mMax);
+    const need = Math.max(18, 9 * s.noise), cut = Math.max(need, .5 * mMax);
     top.length = 0;
     for (let c = 0; c < 256; c++) { const m = hi[c] - ld[c]; if (m >= cut && jm[c] >= .4 * m && cov[c] > -.3 * s.w) top.push(n[c]); }
+    // одна-две клетки с перепадом на грани шума — это дрожит край предмета, а не сигнал
+    const ok = mMax >= need && (top.length >= 3 || mMax >= 2 * need);
     let S = 0;
     if (ok && top.length) { top.sort((a, b) => b - a); const K = Math.ceil(top.length / 4); for (let i = 0; i < K; i++) S += top[i]; S /= K; }
     // память: «свет» клетки забывается за несколько секунд; «темнота» в паузах подтягивается за медленными изменениями,
     // а пока свет горит — не трогается (цветной код светит без пауз хоть минуту)
-    const lam = Math.exp(-dt / 3000), kHi = 1 - Math.exp(-dt / 4000), slew = .1 * dt, on = this.state, creep = !on && S < .3;
+    const lam = Math.exp(-dt / 3000), kHi = 1 - Math.exp(-dt / 4000), slew = .1 * dt, on = this.state;
+    // настоящий свет загорается рывком; если сигнал подползает к порогу медленно — это камера высветляет кадр в паузе, «темноту» подтягиваем дальше
+    if (S < .2 || on) s.tLow = t;
+    const creep = !on && (S < .3 || t - s.tLow > 150);
     s.w = s.w * lam + .25;
     for (let c = 0; c < 256; c++) {
       const x = v[c], m = hi[c] - ld[c];
       cov[c] = cov[c] * lam + (ok && m >= need ? (n[c] - .5) * (S - .5) : 0); // мигает вместе с сигналом (+) или наоборот (−)
       if (creep && x > lo[c]) lo[c] = Math.min(x, lo[c] + slew);
-      if (x < hi[c]) hi[c] = on ? Math.max(x, hi[c] - slew) : hi[c] - (hi[c] - x) * kHi;
+      if (x < hi[c]) hi[c] = on ? Math.max(x, hi[c] - 3 * slew) : hi[c] - (hi[c] - x) * kHi;
+      const y = u[c]; if (y < ulo[c]) ulo[c] = y; else if (creep) ulo[c] = Math.min(y, ulo[c] + slew);
+      if (y > uhi[c]) uhi[c] = y; else uhi[c] = on ? Math.max(y, uhi[c] - 3 * slew) : uhi[c] - (uhi[c] - y) * kHi;
     }
     // цвет света — для быстрого цветного кода: точки, которые сейчас светятся; по возможности не выбитые в белое
     let R = 0, G = 0, B = 0, k = 0, R2 = 0, G2 = 0, B2 = 0, k2 = 0;
     if (ok && S > .2) for (let c = 0; c < 256; c++) {
-      const up = v[c] - lo[c]; if (up < 12 || up < .35 * (hi[c] - lo[c])) continue;
-      const o0 = ((c >> 4) * 256 + (c & 15) * 4) * 4, base = .8 * lo[c], thr = lo[c] + .5 * up;
+      const up = u[c] - ulo[c]; if (up < 12 || up < .35 * (uhi[c] - ulo[c])) continue;
+      const o0 = ((c >> 4) * 256 + (c & 15) * 4) * 4, base = .8 * ulo[c], thr = ulo[c] + .5 * up;
       for (let j = 0; j < 16; j++) {
         const o = o0 + ((j >> 2) * 64 + (j & 3)) * 4, r = d[o], g = d[o + 1], b = d[o + 2], mx = Math.max(r, g, b);
         if (mx < thr) continue;
@@ -1095,24 +1122,37 @@ const Rx = {
     for (let i = 0, j = 0; j < n; i += 4, j++) { const x = (d[i] + 2 * d[i + 1] + d[i + 2]) >> 2; L[j] = x; sum += x; }
     const mean = sum / n; this.rgb = [0, 0, 0];
     let f = this.fv;
-    if (!f || f.W !== W || f.H !== H) { f = this.fv = { W, H, mu: Float32Array.from(L), va: new Float32Array(n), t, t0: t, k: 0, cand: -1, lock: -1, lockT: 0, wC: [] }; this.win = []; }
-    const dt = clamp(t - f.t, 0, 250), q = 1 - Math.exp(-dt / 2500), mu = f.mu, va = f.va; f.t = t;
+    if (!f || f.W !== W || f.H !== H) { f = this.fv = { W, H, mu: Float32Array.from(L), va: new Float32Array(n), t, t0: t, k: 0, m: 0, cand: -1, lock: -1, lockT: 0, wC: [], nC: 1, skip: [] }; this.win = []; }
+    // первые кадры усредняем поровну: иначе шум самого первого кадра надолго выглядит как «мигание»
+    const dt = clamp(t - f.t, 0, 250), q = Math.max(1 - Math.exp(-dt / 2500), 1 / ++f.m), mu = f.mu, va = f.va; f.t = t;
     let vs = 0;
     for (let j = 0; j < n; j++) { const e = L[j] - mu[j]; mu[j] += q * e; const x = va[j] + q * (e * e - va[j]); va[j] = x; vs += x; }
     const near = (a, b) => a >= 0 && b >= 0 && Math.abs(a % W - b % W) <= 1 && Math.abs((a / W | 0) - (b / W | 0)) <= 1;
     const wv = o => 4 * va[o] + 2 * (va[o - 1] + va[o + 1] + va[o - W] + va[o + W]) + va[o - W - 1] + va[o - W + 1] + va[o + W - 1] + va[o + W + 1];
-    if (++f.k % 6 === 0 && t - f.t0 > 600 && W > 8 && H > 8) {
+    if (++f.k % 6 === 0 && t - f.t0 > 1500 && W > 8 && H > 8) {
       // край яркого неподвижного огня тоже «мигает» — от дрожания рук; его выдаёт сосед: ярче и спокойнее
       const edge = o => { for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { const j = o + y * W + x; if (j >= 0 && j < n && mu[j] > mu[o] + 25 && va[j] < .3 * va[o]) return true; } return false; };
+      const skipped = o => f.skip.some(s => s[1] > t && Math.abs(s[0] % W - o % W) <= 4 && Math.abs((s[0] / W | 0) - (o / W | 0)) <= 4);
       let bw = 0, bi = -1;
-      for (let y = 2; y < H - 2; y++) for (let x = 2, o = y * W + 2; x < W - 2; x++, o++) { const w = wv(o); if (w > bw && !edge(o)) { bw = w; bi = o; } }
+      for (let y = 2; y < H - 2; y++) for (let x = 2, o = y * W + 2; x < W - 2; x++, o++) { const w = wv(o); if (w > bw && !edge(o) && !skipped(o)) { bw = w; bi = o; } }
       const noise = 16 * vs / n, good = bi >= 0 && bw > 1.9 * noise;
       if (!good) { f.cand = -1; f.wC = []; } else if (!near(bi, f.cand)) { f.cand = bi; f.wC = []; }
       if (f.lock >= 0) { if (wv(f.lock) > 1.3 * noise) f.lockT = t; else if (t - f.lockT > 30000) { f.lock = -1; this.win = []; } }
-      if (good && !near(f.cand, f.lock) && f.wC.length && t - f.wC[0][0] > 1000 && (f.lock < 0 || bw > 1.5 * wv(f.lock)) && this.L.segs.length === 0 && this.L.done.length > 0) {
-        let noLamp = true;
-        for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) { const j = f.cand + y * W + x; if (j >= 0 && j < n && mu[j] > 200) { noLamp = false; break; } }
-        if (noLamp) { f.lock = f.cand; f.lockT = t; this.win = f.wC; f.wC = []; }
+      if (good && !near(f.cand, f.lock) && f.wC.length && t - f.wC[0][0] > 1000) {
+        // мигает ли это место на самом деле: у ровного фонаря от дрожания рук скачут отдельные точки, а яркость пятна целиком не меняется
+        const c = this.winStat(f.wC, f.nC);
+        if (c.hi - c.lo < Math.max(c.need, .4 * c.hi)) {
+          // 2 с без единой паузы — не сигнал; такое место пропускаем, с каждым разом дольше
+          if (t - f.wC[0][0] > 2000) {
+            const old = f.skip.find(s => near(s[0], f.cand)), dur = old ? Math.min(60000, old[2] * 2) : 15000;
+            if (old) { old[1] = t + dur; old[2] = dur; } else { f.skip.push([f.cand, t + dur, dur]); if (f.skip.length > 30) f.skip.shift(); }
+            f.cand = -1; f.wC = [];
+          }
+        // посреди знака не переключаемся: у нового места своя шкала яркости, и знак разорвался бы
+        } else if ((f.lock < 0 || bw > 1.5 * wv(f.lock)) && !this.state && !this.L.segs.length) {
+          const mid = (c.lo + c.hi) / 2; if (f.wC.some(w => w[0] > t - 3000 && w[1] > mid)) this.L.late = t;
+          f.lock = f.cand; f.lockT = t; this.win = f.wC; f.wC = [];
+        }
       }
     }
     const local = c => {
@@ -1132,13 +1172,16 @@ const Rx = {
       }
       raw = clamp(best / 9 - mean, 0, 255);
     }
-    if (f.cand >= 0 && !near(f.cand, f.lock)) this.pushWin(f.wC, t, local(f.cand));
+    if (f.cand >= 0 && !near(f.cand, f.lock)) f.nC = this.pushWin(f.wC, t, local(f.cand));
     const avgN = this.pushWin(this.win, t, raw), win = this.win, val = win[win.length - 1][1];
-    let lo = 255, hi = 0; for (const [, x] of win) { if (x < lo) lo = x; if (x > hi) hi = x; }
-    // какой перепад считать сигналом: заметно больше собственного шума камеры
-    const df = []; for (let i = 1; i < win.length; i++) df.push(Math.abs(win[i][2] - win[i - 1][2]));
-    const need = Math.max(2.5, 11 * (df.length ? median(df) : 1) / Math.sqrt(avgN)), range = hi - lo, ok = range >= need && win.length > 3, full = Math.max(12, hi * 1.25);
+    const { lo, hi, need } = this.winStat(win, avgN), range = hi - lo, ok = range >= need && win.length > 3, full = Math.max(12, hi * 1.25);
     return { val, on: lo + range * .58, off: lo + range * .42, ok, q: !ok ? 0 : range < need * 1.8 ? 1 : 2, bar: val / full, thr: (lo + range * .58) / full, sig: raw };
+  },
+  /* размах окна и какой перепад считать сигналом: заметно больше собственного шума камеры */
+  winStat(win, avgN) {
+    let lo = 255, hi = 0; for (const [, x] of win) { if (x < lo) lo = x; if (x > hi) hi = x; }
+    const df = []; for (let i = 1; i < win.length; i++) df.push(Math.abs(win[i][2] - win[i - 1][2]));
+    return { lo, hi, need: Math.max(2.5, 11 * (df.length ? median(df) : 1) / Math.sqrt(avgN)) };
   },
   measure(v, t) {
     if (this.far) return this.senseFar(v, t);
@@ -1221,8 +1264,9 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
   if (b.dataset.tab === 'more') updateTorchInfo();
   if (b.dataset.tab !== 'morse') Rx.stop();
 }));
-if (isIOS) {
-  $('#torchHint').innerHTML = 'На iPhone вспышка сайтам недоступна —<br>используйте вкладку «Экран» и режимы';
+const TORCH_HINT = $('#torchHint').innerHTML;
+if (isIOS && S.get('torchOk', null) !== true) {
+  $('#torchHint').innerHTML = 'На iPhone вспышка работает с iOS 17.5 —<br>нажмите кнопку, чтобы проверить. Не включится — вкладка «Экран»';
   document.querySelector('nav button[data-tab="screen"]').click();
 }
 
