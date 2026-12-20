@@ -66,18 +66,10 @@ const Torch = {
     if (!ok && ++this.bad >= 3) { this.refuse(); return; }
     if (this.track && this.want !== this.on) this.apply(this.want);
   },
-  /* яркость 0..1: 100% — постоянный свет, между — быстрые мигания (ШИМ) */
+  /* браузер умеет только вкл/выкл вспышки, яркость не задаётся: любой уровень > 3% — постоянный свет */
   setLevel(l) {
     this.level = clamp(l);
-    if (this.track && (this.level >= .97 || this.level <= .03)) this.apply(this.level > .5); // резкие вкл/выкл — сразу, без ожидания цикла
-    if (!this.timer && this.track) this.tick();
-  },
-  tick() {
-    const l = this.level, P = 140;
-    if (l >= .97 || l <= .03) { this.apply(l > .5); this.timer = setTimeout(() => this.tick(), 30); return; }
-    this.apply(true);
-    setTimeout(() => { if (this.level < .97) this.apply(false); }, Math.max(30, P * l));
-    this.timer = setTimeout(() => this.tick(), P);
+    if (this.track) this.apply(this.level > .03);
   },
   release() {
     clearTimeout(this.timer); this.timer = 0; this.level = 0; this.want = false;
@@ -406,7 +398,7 @@ function gestures(el, o) {
 
 /* ===== вкладка «Вспышка» ===== */
 function renderTorch() {
-  const on = active === 'torch', l = cfg.torchLvl;
+  const on = active === 'torch', l = 1; // яркость вспышки браузер не регулирует
   $('#torchBtn').classList.toggle('on', on);
   $('#torchBtn').style.setProperty('--lv', l);
   $('#beam').style.opacity = on ? .25 + .75 * l : 0;
@@ -419,8 +411,7 @@ async function toggleTorch() {
   const ok = await Torch.init();
   if (!ok) { torchFail(); return; }
   $('#torchHint').innerHTML = TORCH_HINT;
-  active = 'torch'; Torch.setLevel(cfg.torchLvl); wake(true); startTimer(cfg.timer); renderTorch();
-  if (cfg.torchLvl < .97) toast('Ниже 100% яркость регулируется быстрым миганием');
+  active = 'torch'; Torch.setLevel(1); wake(true); startTimer(cfg.timer); renderTorch();
 }
 function torchFail() {
   updateTorchInfo();
@@ -429,7 +420,7 @@ function torchFail() {
 }
 gestures($('#torchArea'), {
   get: () => cfg.torchLvl,
-  set: v => { cfg.torchLvl = v; if (active === 'torch') Torch.setLevel(v); renderTorch(); },
+  set: v => { cfg.torchLvl = v; renderTorch(); },
   end: () => save('torchLvl'),
   double: toggleTorch
 });
