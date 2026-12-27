@@ -433,8 +433,8 @@ const TkUI = {
     box.innerHTML = '<div class="seg" id="tkPos"></div><div class="seg tktabs" id="tkTabs"></div><div id="tkPane"></div>';
     pw.append(box);
     this.box = new TickerBox($('#tkPrev')); $('#shSpeed').addEventListener('change', this.onSpeed = () => this.relayout());
-    seg($('#tkPos'), [['auto', '📱 Как экран'], ['long', '↔️ Боком, вдоль экрана']], cfg.ticker.pos, v => this.set({ pos: v }));
-    seg($('#tkTabs'), [['style', '✨ Готовые'], ['size', '↕️ Размер'], ['font', '🔤 Шрифт'], ['out', '⭕ Обводка'], ['sh', '🌗 Тень'], ['color', '🎨 Цвет'], ['move', '🏃 Движение']], this.tab, v => { this.tab = v; S.set('tkTab', v); this.pane(); showTab(); });
+    seg($('#tkPos'), [['auto', 'Как экран'], ['long', 'Боком, вдоль экрана']], cfg.ticker.pos, v => this.set({ pos: v }));
+    seg($('#tkTabs'), [['style', 'Готовые'], ['size', 'Размер'], ['font', 'Шрифт'], ['out', 'Обводка'], ['sh', 'Тень'], ['color', 'Цвет'], ['move', 'Движение']], this.tab, v => { this.tab = v; S.set('tkTab', v); this.pane(); showTab(); });
     const showTab = () => { const b = $('#tkTabs button.sel'), q = $('#tkTabs'); if (b) q.scrollTo({ left: b.offsetLeft - (q.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' }); };
     showTab();
     inp.addEventListener('input', () => this.relayout());
@@ -474,7 +474,7 @@ const TkUI = {
     });
   },
   slider(label, k, min, max, step) { return `<label>${label} <b data-v="${k}">${Math.round(cfg.ticker[k] * 100)}%</b></label><input type="range" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${cfg.ticker[k]}">`; },
-  colors(label, k) { return `<label>${label}</label><div class="tkcols">${TK_COLS.map(c => `<button data-set='{"${k}":"${c}"}' style="background:${c}"></button>`).join('')}<span class="pick">🎨<input type="color" data-col="${k}" value="${cfg.ticker[k]}"></span></div>`; },
+  colors(label, k) { return `<label>${label}</label><div class="tkcols">${TK_COLS.map(c => `<button data-set='{"${k}":"${c}"}' style="background:${c}"></button>`).join('')}<span class="pick"><input type="color" data-col="${k}" value="${cfg.ticker[k]}"></span></div>`; },
   check(label, k) { return `<label class="row"><span>${label}</span><input type="checkbox" data-b="${k}" ${cfg.ticker[k] ? 'checked' : ''}></label>`; },
   pick(k, items) { return `<div class="seg">${items.map(([v, t]) => `<button data-set='{"${k}":"${v}"}'>${t}</button>`).join('')}</div>`; },
   chips(items) { return `<div class="tkgrid">${items.map(([set, name], i) => `<button class="tkchip" data-set='${JSON.stringify(set)}'><canvas data-i="${i}"></canvas><span>${name}</span></button>`).join('')}</div>`; },

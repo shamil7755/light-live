@@ -1,4 +1,5 @@
 'use strict';
+const VERSION = 12; // менять вместе с CACHE в sw.js
 /* ===== утилиты ===== */
 const $ = s => document.querySelector(s);
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -7,8 +8,10 @@ const S = {
   set(k, v) { try { localStorage.setItem('ll_' + k, JSON.stringify(v)); } catch {} }
 };
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+/* значок из набора в index.html */
+const icon = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
 const cfg = {
-  screenLvl: S.get('screenLvl', 1), torchLvl: S.get('torchLvl', 1), master: S.get('master', 1),
+  screenLvl: S.get('screenLvl', 1), sound: S.get('sound', true), master: S.get('master', 1),
   screenColor: S.get('screenColor', '#ffffff'), target: S.get('target', isIOS ? 'screen' : 'both'),
   timer: S.get('timer', 0), vibrate: S.get('vibrate', true), favs: S.get('favs', []),
   last: S.get('last', null), params: S.get('params', {}), speeds: S.get('speeds', {}), uses: S.get('uses', {})
@@ -20,13 +23,21 @@ function noise(x) { const i = Math.floor(x), f = x - i, h = n => { n = Math.sin(
 
 /* ===== вспышка камеры ===== */
 const Torch = {
-  track: null, stream: null, supported: null, on: false, busy: false, want: false, level: 0, timer: 0, bad: 0, err: null,
+  track: null, stream: null, supported: null, on: false, busy: false, want: false, level: 0, bad: 0, err: null, gen: 0, pending: null,
   hasTorch(t) { try { return !!(t && t.getCapabilities && t.getCapabilities().torch); } catch { return false; } },
-  async init() {
-    if (this.track) return true;
+  /* камера открывается не сразу. Все, кто ждёт, получают один и тот же запрос; если за это время нажали «выключить»
+     (release увеличил gen), открывшуюся камеру сразу закрываем — иначе она осталась бы гореть без хозяина */
+  init() {
+    if (this.track) return Promise.resolve(true);
+    if (!this.pending) { const p = this.pending = this.open(this.gen).finally(() => { if (this.pending === p) this.pending = null; }); }
+    return this.pending;
+  },
+  async open(gen) {
+    const late = s => { if (gen === this.gen) return false; s?.getTracks().forEach(x => x.stop()); return true; };
     if (!navigator.mediaDevices?.getUserMedia) return this.fail('none');
     try {
       let s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
+      if (late(s)) return false;
       let t = s.getVideoTracks()[0];
       if (!this.hasTorch(t)) {
         // иногда вспышка привязана к другой задней камере — перебираем
@@ -35,17 +46,19 @@ const Torch = {
         for (const d of devs.reverse()) {
           try {
             s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: d.deviceId } } });
+            if (late(s)) return false;
             const tt = s.getVideoTracks()[0];
             if (this.hasTorch(tt)) { t = tt; break; }
             s.getTracks().forEach(x => x.stop());
           } catch {}
         }
       }
+      if (late(t && s)) return false;
       if (!t) return this.fail('none');
       this.stream = s; this.track = t; this.supported = true; this.on = false; this.bad = 0; this.err = null;
       if (isIOS) S.set('torchOk', true);
       return true;
-    } catch (e) { return this.fail(e.name); }
+    } catch (e) { return gen === this.gen && this.fail(e.name); }
   },
   fail(why) { this.supported = false; this.err = why; if (isIOS) S.set('torchOk', false); return false; },
   /* на iPhone вспышка сайтам доступна только с iOS 17.5: пока она хоть раз не включилась, в режимах её не предлагаем */
@@ -60,19 +73,26 @@ const Torch = {
     this.want = v;
     if (!this.track || this.busy || v === this.on) return;
     this.busy = true;
-    let ok = true;
-    try { await this.track.applyConstraints({ advanced: [{ torch: v }] }); this.on = v; this.bad = 0; } catch { ok = false; }
+    let ok = true; const tr = this.track;
+    try { await tr.applyConstraints({ advanced: [{ torch: v }] }); if (tr === this.track) { this.on = v; this.bad = 0; } } catch { ok = false; }
     this.busy = false;
-    if (!ok && ++this.bad >= 3) { this.refuse(); return; }
+    if (tr === this.track && !ok && ++this.bad >= 3) { this.refuse(); return; }
     if (this.track && this.want !== this.on) this.apply(this.want);
   },
-  /* браузер умеет только вкл/выкл вспышки, яркость не задаётся: любой уровень > 3% — постоянный свет */
-  setLevel(l) {
+  /* браузер умеет только вкл/выкл вспышки, яркость не задаётся: горит, если уровень выше порога режима (см. probe) */
+  setLevel(l, thr = .03) {
     this.level = clamp(l);
-    if (this.track) this.apply(this.level > .03);
+    if (this.track) this.apply(this.level > thr);
+  },
+  /* вернулись в приложение: система могла погасить вспышку или отобрать камеру */
+  async revive() {
+    if (!this.track) return;
+    const want = this.want;
+    if (this.track.readyState === 'ended') { this.release(); if (!(await this.init())) return; }
+    this.on = null; this.apply(want);
   },
   release() {
-    clearTimeout(this.timer); this.timer = 0; this.level = 0; this.want = false;
+    this.gen++; this.pending = null; this.level = 0; this.want = false;
     if (this.track) { try { this.track.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {}); } catch {} }
     this.stream?.getTracks().forEach(t => t.stop());
     this.track = null; this.stream = null; this.on = false;
@@ -80,14 +100,58 @@ const Torch = {
 };
 
 /* ===== не гасить экран ===== */
-let wl = null;
-async function wake(on) {
-  try {
-    if (on && !wl && 'wakeLock' in navigator) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => wl = null); }
-    else if (!on && wl) { wl.release(); wl = null; }
-  } catch {}
+/* нужно ли держать экран, решаем каждый раз заново: горит свет, работает камера или ждёт будильник.
+   Запросы идут строго по одному, поэтому блокировка не теряется и не остаётся лишней */
+let wl = null, wlBusy = false, wlAgain = false;
+const needWake = () => !!(active || Rx.stream || !$('#waitBox').hidden);
+async function wake() {
+  if (!('wakeLock' in navigator)) return;
+  if (wlBusy) { wlAgain = true; return; }
+  wlBusy = true;
+  do {
+    wlAgain = false;
+    try {
+      if (needWake()) { if (!wl && document.visibilityState === 'visible') { const s = await navigator.wakeLock.request('screen'); wl = s; s.addEventListener('release', () => { if (wl === s) wl = null; }); } }
+      else if (wl) { const s = wl; wl = null; await s.release(); }
+    } catch {}
+  } while (wlAgain);
+  wlBusy = false;
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && active) wake(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  wake(); Torch.revive();
+  if (Rx.stream) $('#rxVideo').play?.()?.catch(() => {});
+});
+
+/* ===== звук: писк Морзе вместе со светом и сигнал будильника ===== */
+const Tone = {
+  ctx: null, osc: null, g: null, on: false, idle: 0,
+  /* браузер разрешает звук только по касанию, поэтому вызывается сразу из обработчика нажатия */
+  unlock() {
+    clearTimeout(this.idle);
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = 'playback'; // iPhone: звучать и при выключенном звонке
+      if (!this.ctx) {
+        const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        this.osc = c.createOscillator(); this.g = c.createGain(); this.g.gain.value = 0;
+        this.osc.connect(this.g).connect(c.destination); this.osc.start();
+      }
+      if (this.ctx.state !== 'running') this.ctx.resume()?.catch?.(() => {});
+    } catch {}
+  },
+  /* фронты сглажены за несколько миллисекунд, иначе динамик щёлкает */
+  set(on, vol = .35, hz = 650) {
+    if (!this.g || on === this.on) return;
+    this.on = on; const t = this.ctx.currentTime;
+    if (on) this.osc.frequency.setValueAtTime(hz, t);
+    this.g.gain.setTargetAtTime(on ? vol : 0, t, .004);
+  },
+  off() {
+    if (!this.ctx) return;
+    this.set(false); clearTimeout(this.idle);
+    this.idle = setTimeout(() => { this.ctx.suspend?.()?.catch?.(() => {}); if (navigator.audioSession) navigator.audioSession.type = 'auto'; }, 300);
+  }
+};
 
 /* ===== азбука Морзе ===== */
 const M_LAT = { A:'.-',B:'-...',C:'-.-.',D:'-..',E:'.',F:'..-.',G:'--.',H:'....',I:'..',J:'.---',K:'-.-',L:'.-..',M:'--',N:'-.',O:'---',P:'.--.',Q:'--.-',R:'.-.',S:'...',T:'-',U:'..-',V:'...-',W:'.--',X:'-..-',Y:'-.--',Z:'--..' };
@@ -95,9 +159,23 @@ const M_CYR = { 'А':'.-','Б':'-...','В':'.--','Г':'--.','Д':'-..','Е':'.',
 const M_NUM = { '0':'-----','1':'.----','2':'..---','3':'...--','4':'....-','5':'.....','6':'-....','7':'--...','8':'---..','9':'----.',
   '.':'.-.-.-',',':'--..--','?':'..--..','!':'-.-.--','/':'-..-.','@':'.--.-.','-':'-....-',
   ':':'---...',';':'-.-.-.','=':'-...-','+':'.-.-.','"':'.-..-.',"'":'.----.','(':'-.--.',')':'-.--.-','&':'.-...' };
+/* в русской азбуке Морзе часть знаков препинания своя */
+const M_NUM_RU = { ...M_NUM, '.': '......', ',': '.-.-.-', '!': '--..--', '(': '-.--.-' };
 const MORSE = { ...M_LAT, ...M_CYR, 'Ё': '.', ...M_NUM };
+/* буквы, которых в азбуке нет, заменяем похожими: ə → E, ş → S, é → E… Остальное (эмодзи) передать нельзя */
+const LETTER_LIKE = { 'Ə': 'E', 'İ': 'I', 'Ø': 'O', 'Ł': 'L', 'Đ': 'D', 'Æ': 'AE', 'Œ': 'OE', 'І': 'I', 'Ї': 'I', 'Є': 'Е', 'Ґ': 'Г', 'Ў': 'У', '«': '"', '»': '"', '“': '"', '”': '"', '„': '"', '’': "'", '‘': "'", '—': '-', '–': '-', '…': '...' };
+function sendable(text, has = c => c in MORSE) {
+  let out = ''; const lost = [];
+  for (const ch of String(text).toUpperCase().normalize('NFC')) {
+    if (/\s/.test(ch)) { out += ' '; continue; }
+    if (has(ch)) { out += ch; continue; }
+    const like = LETTER_LIKE[ch] || ch.normalize('NFD').replace(/[\u0300-\u036f]/g, ''), ok = [...like].filter(has).join('');
+    if (ok) out += ok; else if (!/[\uFE0F\u200D]/.test(ch)) lost.push(ch);
+  }
+  return { out: out.replace(/ +/g, ' ').trim(), lost };
+}
 const invert = (...ms) => { const r = {}; for (const m of ms) for (const [k, v] of Object.entries(m)) if (!(v in r)) r[v] = k; return r; };
-const DEC = { ru: invert(M_CYR, M_NUM), en: invert(M_LAT, M_NUM) };
+const DEC = { ru: invert(M_CYR, M_NUM_RU, M_NUM), en: invert(M_LAT, M_NUM) };
 DEC.ru['...---...'] = DEC.en['...---...'] = 'SOS'; // SOS передаётся слитно, без пауз между буквами
 const decodeCode = (c, lang) => DEC[lang][c] || (c ? '?' : '');
 const pretty = c => c.replace(/\./g, '·').replace(/-/g, '–');
@@ -114,9 +192,10 @@ function codeItems(code, label = '') {
 }
 function morseItems(text) {
   const out = [];
-  for (const ch of String(text).toUpperCase()) {
+  const txt = sendable(text).out, cyr = /[А-ЯЁ]/.test(txt);
+  for (const ch of txt) {
     if (ch === ' ') { out.push([0, 4, ' ']); continue; }
-    const c = MORSE[ch]; if (!c) continue;
+    const c = cyr && M_NUM_RU[ch] || MORSE[ch]; if (!c) continue;
     const lab = ch + '\n' + pretty(c);
     for (const s of c) out.push([1, s === '.' ? 1 : 3, lab], [0, 1, lab]);
     out.push([0, 2, lab]);
@@ -151,7 +230,7 @@ const MODES = [
     ...seqMode([[1, 5, '1'], [0, 5, '1'], [1, 5, '2'], [0, 5, '2'], [1, 5, '3'], [0, 30, '']], 100) },
   { id: 'beacon', cat: 'Сигналы', ic: '🗼', name: 'Маяк', desc: 'Одна вспышка раз в 5 сек — экономно и видно издалека', ...seqMode([[1, 2], [0, 48]], 100) },
   { id: 'strobe', cat: 'Сигналы', ic: '⚡', name: 'Стробоскоп', desc: 'Частые вспышки, частота настраивается',
-    param: { key: 'hz', type: 'range', label: 'Частота', min: 1, max: 15, step: 1, def: 6, unit: ' Гц' },
+    param: { key: 'hz', type: 'range', label: 'Частота', min: 1, max: 15, step: 1, def: 3, unit: ' Гц' },
     f: (t, st, p) => ({ l: (t * p.hz % 1) < .5 ? 1 : 0 }) },
   { id: 'bike', cat: 'Сигналы', ic: '🚲', name: 'Велофонарь', desc: 'Двойные вспышки, как у велофары — вас видно на дороге', ...seqMode([[1, .7], [0, .8], [1, .7], [0, 7.8]], 100) },
   { id: 'custom', cat: 'Сигналы', ic: '✍️', name: 'Свой ритм', desc: 'Свой рисунок: точка — короткая вспышка, тире — длинная',
@@ -185,7 +264,7 @@ const MODES = [
     f: t => ({ l: (t % 1) < .45 ? 1 : 0, c: '#ff9500' }) },
   { id: 'disco', cat: 'Эффекты', ic: '🪩', name: 'Дискотека', desc: 'Случайные цвета вспыхивают в ритм музыки',
     param: { key: 'bpm', type: 'range', label: 'Темп', min: 60, max: 180, step: 5, def: 120, unit: ' BPM' },
-    f: (t, st, p) => { const b = t * p.bpm / 60 * 2, i = Math.floor(b); if (st.i !== i) { st.i = i; st.h = Math.random() * 360; } return { l: (b % 1) < .6 ? 1 : 0, c: `hsl(${st.h},100%,55%)` }; } },
+    f: (t, st, p) => { const b = t * p.bpm / 60, i = Math.floor(b); if (st.i !== i) { st.i = i; st.h = Math.random() * 360; } return { l: (b % 1) < .6 ? 1 : 0, c: `hsl(${st.h},100%,55%)` }; } },
   { id: 'rainbow', cat: 'Эффекты', ic: '🌈', name: 'Радуга', desc: 'Цвета радуги плавно сменяют друг друга',
     f: t => ({ l: 1, c: `hsl(${(t * 40) % 360},100%,55%)` }) },
   { id: 'mic', cat: 'Эффекты', ic: '🎵', name: 'Цветомузыка', desc: 'Мигает в такт музыке рядом (нужен микрофон)', noSpeed: true,
@@ -209,14 +288,14 @@ const MODES = [
     stop: st => { st.stream?.getTracks().forEach(t => t.stop()); st.ctx?.close(); } },
 
   // Полезное
-  { id: 'sunrise', cat: 'Полезное', ic: '🌅', name: 'Рассвет', desc: 'Свет медленно разгорается — мягко будит утром', noSpeed: true,
+  { id: 'sunrise', cat: 'Полезное', ic: '🌅', name: 'Рассвет', desc: 'Свет медленно разгорается — мягко будит утром', screenOnly: true, noSpeed: true, long: true,
     param: { key: 'min', type: 'range', label: 'Длительность', min: 1, max: 30, step: 1, def: 10, unit: ' мин' },
     f: (t, st, p, rt) => { const k = clamp(rt / (p.min * 60)); return { l: .02 + .98 * k * k, c: `hsl(${10 + k * 35},100%,${45 + k * 55}%)`, label: Math.round(k * 100) + '%' }; } },
-  { id: 'sunset', cat: 'Полезное', ic: '🌇', name: 'Закат', desc: 'Свет медленно гаснет и выключается — помогает уснуть', noSpeed: true,
+  { id: 'sunset', cat: 'Полезное', ic: '🌇', name: 'Закат', desc: 'Свет медленно гаснет и выключается — помогает уснуть', screenOnly: true, noSpeed: true, long: true,
     param: { key: 'min', type: 'range', label: 'Длительность', min: 1, max: 30, step: 1, def: 10, unit: ' мин' },
     f: (t, st, p, rt) => { const k = 1 - rt / (p.min * 60); if (k <= 0) return { l: 0, done: true }; return { l: k * k, c: `hsl(${15 + k * 25},100%,${40 + k * 25}%)` }; } },
   { id: 'night', cat: 'Полезное', ic: '🔴', name: 'Ночной красный', desc: 'Тусклый красный: глаза не отвыкают от темноты', screenOnly: true, noSpeed: true,
-    f: () => ({ l: 1, c: '#ff0000' }) },
+    f: () => ({ l: .3, c: '#ff0000' }) },
   { id: 'ticker', cat: 'Полезное', ic: '🪧', name: 'Бегущая строка', desc: 'Ваш текст огромными буквами через весь экран', screenOnly: true, ticker: true,
     param: { key: 'text', type: 'text', label: 'Текст', def: 'ПРИВЕТ!' }, f: () => ({ l: 0 }) },
   { id: 'metro', cat: 'Полезное', ic: '🎼', name: 'Метроном', desc: 'Вспышка на каждый удар, первый удар — красный', noSpeed: true,
@@ -262,7 +341,7 @@ PALETTE.forEach(([n, c], i) => MODES.push({ id: 'br' + i, cat: 'Дыхание',
 [['Белый', '#ffffff'], ['Красный', '#ff1a1a'], ['Синий', '#1a4dff'], ['Зелёный', '#00ff4c'], ['Жёлтый', '#ffe600'], ['Фиолетовый', '#8a2bff'],
  ['Голубой', '#00c8ff'], ['Розовый', '#ff5fa8'], ['Оранжевый', '#ff8a00'], ['Случайный', null]].forEach(([n, c], i) => MODES.push({
   id: 'stc' + i, cat: 'Стробоскопы', ic: c ? dot(c) : '🎲', name: 'Строб: ' + n.toLowerCase(), desc: 'Частые вспышки этим цветом',
-  param: { key: 'hz', type: 'range', label: 'Частота', min: 1, max: 15, step: 1, def: 8, unit: ' Гц' },
+  param: { key: 'hz', type: 'range', label: 'Частота', min: 1, max: 15, step: 1, def: 3, unit: ' Гц' },
   f: (t, st, p) => { const k = t * p.hz, j = Math.floor(k); if (!c && st.j !== j) { st.j = j; st.h = Math.random() * 360; } return { l: (k % 1) < .5 ? 1 : 0, c: c || `hsl(${st.h},100%,55%)` }; } }));
 // Переливы двух-трёх цветов
 [['Закат', ['#ff5e00', '#ff007b', '#7b2bff']], ['Океан', ['#0033ff', '#00c8ff', '#00ffb3']], ['Лес', ['#0b6b1f', '#5cff3a', '#c8ff70']],
@@ -298,7 +377,11 @@ rhythm('fireflies', '✨', 'Светлячки', 'Редкие мягкие зе
 rhythm('flicker', '💡', 'Сломанная лампа', 'Лампа то и дело неровно мигает', (t, st) => ({ l: noise(t * 20) > .25 || noise(t * 3) > .6 ? 1 : .05, c: '#fff4d6' }));
 rhythm('glitch', '👾', 'Помехи', 'Резкие сбои, как у сломанного экрана', (t, st) => { const k = Math.floor(t * 12); if (st.k !== k) { st.k = k; st.l = Math.random() < .3 ? 0 : 1; st.c = Math.random() < .2 ? `hsl(${Math.random() * 360},100%,55%)` : '#ffffff'; } return { l: st.l, c: st.c }; });
 rhythm('heartfast', '💓', 'Быстрый пульс', 'Сердце бьётся часто, как после бега', t => { const x = (t * 2.2) % 1; return { l: Math.max(Math.exp(-(((x - .06) / .05) ** 2)), .7 * Math.exp(-(((x - .3) / .06) ** 2))), c: '#ff2d55' }; });
-rhythm('pingpong', '🏓', 'Пинг-понг', 'Вспышки всё чаще, как скачущий мячик', t => { const x = t % 6, p = .9 - x * .13; return { l: (x % Math.max(p, .1)) < .06 ? 1 : 0 }; });
+rhythm('pingpong', '🏓', 'Пинг-понг', 'Вспышки всё чаще, как скачущий мячик', (() => {
+  // каждый следующий отскок на 15% короче, но не чаще 10 в секунду; потом пауза и сначала
+  const hits = [0]; for (let d = .8; d >= .1; d *= .85) hits.push(hits[hits.length - 1] + d);
+  const T = hits[hits.length - 1] + 1.2; return t => { const x = t % T; return { l: hits.some(h => x >= h && x < h + .05) ? 1 : 0 }; };
+})());
 rhythm('lighthouse', '🗼', 'Маяк: луч', 'Мягкая вспышка, как от вращающегося маяка', t => ({ l: Math.max(0, Math.cos(t * Math.PI / 2)) ** 8 }));
 rhythm('lh2', '⚓', 'Маяк: две вспышки', 'Две вспышки каждые 10 сек', seq([[1, 5], [0, 10], [1, 5], [0, 80]], 100));
 rhythm('bounce', '🏀', 'Мячик', 'Вспышки затухают, как прыгающий мяч', t => { const x = t % 4; let y = 0, s = 0; for (let i = 0, d = 1; i < 5; i++, d *= .6) { if (x >= s && x < s + d) { y = Math.sin((x - s) / d * Math.PI) * d; break; } s += d; } return { l: y }; });
@@ -314,7 +397,7 @@ rhythm('sparkle', '🎇', 'Искры', 'Случайные короткие я�
  ['Свет для макияжа', '#fffaf2', 1, '💄'], ['Ночник', '#ff8a3a', .15, '🧸'], ['Кинотеатр (тусклый)', '#ff3a1a', .08, '🎬']]
   .forEach(([n, c, l, ic], i) => MODES.push({ id: 'use' + i, cat: 'Полезное', ic, name: n, desc: `Ровный свет ${Math.round(l * 100)}%`, screenOnly: true, noSpeed: true, f: () => ({ l, c }) }));
 MODES.push({ id: 'countdown', cat: 'Полезное', ic: '⏳', name: 'Обратный отсчёт', desc: 'Большие цифры 10…1, в конце — яркая вспышка', screenOnly: true, noSpeed: true,
-  f: (t, st, p, rt) => { const r = 10 - Math.floor(rt); if (rt > 11) return { l: 0, done: true }; return r > 0 ? { l: (rt % 1) < .15 ? .4 : 0, c: '#ffffff', label: String(r) } : { l: 1, c: '#ffffff', label: '🎉' }; } });
+  f: (t, st, p, rt) => { const r = 10 - Math.floor(rt); if (rt > 11) return { l: 0, done: true }; return r > 0 ? { l: (rt % 1) < .15 ? .4 : 0, c: '#ffffff', label: String(r) } : { l: 1, c: '#ffffff', label: '★' }; } });
 // Морзе-фразы
 const PHRASE_DESC = { 'SOS SOS': 'Сигнал бедствия дважды подряд', HELP: '«Помогите» по-английски', MAYDAY: '«Терплю бедствие» — международный голосовой сигнал',
   HI: '«Привет» по-английски', HELLO: '«Здравствуйте» по-английски', YES: '«Да» по-английски', NO: '«Нет» по-английски', LOVE: '«Любовь» по-английски',
@@ -333,6 +416,8 @@ const PHRASE_DESC = { 'SOS SOS': 'Сигнал бедствия дважды п�
 
 // режимы, которые передают азбуку Морзе (их можно читать приёмником)
 for (const m of MODES) if (['sos', 'morse', 'help', 'ok', 'custom'].includes(m.id) || m.id.startsWith('mp')) m.morse = true;
+// частота, темп и длительность уже задаются своим ползунком — второй («Скорость») делал бы его числа неправдой
+for (const m of MODES) if (m.param?.type === 'range') m.noSpeed = true;
 const modeById = id => MODES.find(m => m.id === id);
 const CATS = ['Сигналы', 'Морзе-фразы', 'Эффекты', 'Цвета', 'Переливы', 'Дыхание', 'Стробоскопы', 'Мигалки', 'Ритмы', 'Полезное'];
 const POPULAR = ['sos', 'morse', 'strobe', 'rgb', 'breath', 'police', 'candle', 'disco', 'here', 'mycolor', 'ticker', 'sunset'];
@@ -340,6 +425,30 @@ function paramsOf(m) {
   const p = {}; if (m.param) p[m.param.key] = cfg.params[m.id]?.[m.param.key] ?? m.param.def;
   return p;
 }
+
+/* как ведёт себя режим: размах яркости, порог для вспышки (она умеет только вкл/выкл) и сколько вспышек бывает за секунду */
+function probe(m, p = paramsOf(m), speed = 1) {
+  if (m.stop) return { thr: .5, rate: 9 }; // цветомузыка: заранее не узнать, считаем частой
+  if (m.live) return { thr: .5, rate: 0 };
+  const st = {}, ls = [], dt = 1 / 60; let lo = 1, hi = 0;
+  try { m.init?.(st, p); for (let t = 0; t < 40; t += dt) { const l = clamp((m.f(t, st, p, t) || {}).l ?? 0); ls.push(l); if (l < lo) lo = l; if (l > hi) hi = l; } } catch {}
+  if (hi - lo < .3) return { thr: .03, rate: m.id === 'rgbstep' && p.per < .34 ? 1 / p.per : 0 }; // почти ровный свет — вспышка просто горит
+  const mid = (lo + hi) / 2, up = [], q = (hi - lo) / 4; let rate = 0, dark = true;
+  // вспышка — полный подъём из темноты к свету; дрожание пламени посередине не в счёт
+  if (hi - lo > .45) ls.forEach((l, i) => { if (l < lo + q) dark = true; else if (dark && l > hi - q) { dark = false; up.push(i * dt / speed); while (up[0] <= up[up.length - 1] - .95) up.shift(); rate = Math.max(rate, up.length); } });
+  return { thr: mid, rate };
+}
+/* частые вспышки опасны при светочувствительной эпилепсии: безопасным считается не больше трёх в секунду */
+const SAFE_RATE = 3;
+function guardFlash(rate, go) {
+  if (rate <= SAFE_RATE || S.get('flashOk', false)) { go(); return; }
+  const b = $('#dlgBody');
+  b.innerHTML = `<h2>Осторожно: частые вспышки</h2><p>Мигание чаще трёх раз в секунду может вызвать приступ у людей со светочувствительной эпилепсией. Не направляйте свет в глаза, не включайте рядом с детьми и за рулём.</p><p class="dim">Стало нехорошо — сразу отвернитесь от света.</p>
+    <div class="row gap"><button class="btn ghost" data-a="x">Отмена</button><button class="btn" data-a="ok">Понятно, включить</button></div>`;
+  b.onclick = e => { const a = e.target.dataset.a; if (!a) return; hideDlg(null); if (a === 'ok') { S.set('flashOk', true); go(); } };
+  showDlg();
+}
+const startMode = m => guardFlash(probe(m, paramsOf(m), m.noSpeed ? 1 : cfg.speeds[m.id] || 1).rate, () => Engine.start(m));
 
 /* ===== общее состояние ===== */
 let active = null;  // null | 'torch' | 'screen' | 'mode'
@@ -349,11 +458,11 @@ const stage = $('#stage'), glow = $('#glow');
 function startTimer(min) {
   clearInterval(cdTimer); offAt = min > 0 ? Date.now() + min * 60000 : 0;
   updateCountdown();
-  if (offAt) cdTimer = setInterval(() => { if (Date.now() >= offAt) { stopAll(); toast('⏱ Выключено по таймеру'); } else updateCountdown(); }, 1000);
+  if (offAt) cdTimer = setInterval(() => { if (Date.now() >= offAt) { stopAll(); toast('Выключено по таймеру'); } else updateCountdown(); }, 1000);
 }
 function updateCountdown() {
   let s = '';
-  if (offAt) { const r = Math.max(0, Math.ceil((offAt - Date.now()) / 1000)); s = `⏱ ${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; }
+  if (offAt) { const r = Math.max(0, Math.ceil((offAt - Date.now()) / 1000)); s = `Выключится через ${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; }
   $('#stageCountdown').textContent = s; $('#torchCountdown').textContent = active === 'torch' ? s : '';
 }
 
@@ -361,9 +470,9 @@ function stopAll() {
   Engine.stop();
   Torch.release();
   clearInterval(cdTimer); offAt = 0;
-  stage.hidden = true; stage.classList.remove('locked', 'idle'); locked = false; $('#lockBtn').textContent = '🔓';
-  glow.style.opacity = 0;
-  active = null; wake(false); navigator.vibrate?.(0);
+  stage.hidden = true; stage.classList.remove('locked', 'idle'); locked = false; $('#lockBtn').innerHTML = icon('unlock');
+  glow.style.opacity = 0; Tone.off();
+  active = null; wake(); navigator.vibrate?.(0);
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   renderTorch(); updateCountdown();
 }
@@ -398,33 +507,31 @@ function gestures(el, o) {
 
 /* ===== вкладка «Вспышка» ===== */
 function renderTorch() {
-  const on = active === 'torch', l = 1; // яркость вспышки браузер не регулирует
-  $('#torchBtn').classList.toggle('on', on);
-  $('#torchBtn').style.setProperty('--lv', l);
-  $('#beam').style.opacity = on ? .25 + .75 * l : 0;
-  $('#torchPct').textContent = Math.round(l * 100) + '%';
-  $('#torchMeter').style.height = l * 100 + '%';
+  const on = active === 'torch';
+  $('#torchBtn').classList.toggle('on', on); $('#tab-torch').classList.toggle('lit', on);
+  $('#torchBtn').setAttribute('aria-pressed', on);
 }
 async function toggleTorch() {
   if (active === 'torch') { stopAll(); return; }
+  if (Torch.pending) return; // камера уже включается
   stopAll();
-  const ok = await Torch.init();
+  const run = Engine.run, ok = await Torch.init();
+  if (run !== Engine.run) return; // пока камера включалась, запустили другое или выключили
   if (!ok) { torchFail(); return; }
   $('#torchHint').innerHTML = TORCH_HINT;
-  active = 'torch'; Torch.setLevel(1); wake(true); startTimer(cfg.timer); renderTorch();
+  active = 'torch'; Torch.setLevel(1); wake(); startTimer(cfg.timer); renderTorch();
 }
 function torchFail() {
   updateTorchInfo();
   const denied = Torch.err === 'NotAllowedError' || Torch.err === 'SecurityError';
-  toast(denied ? '⚠️ Вспышка недоступна: разрешите сайту доступ к камере' : isIOS ? '🍎 Вспышка не включилась: на iPhone нужен iOS 17.5 или новее. Используйте «Экран» 👉' : '⚠️ Вспышка недоступна: разрешите доступ к камере (нужен Chrome на Android)', 4000);
+  toast(denied ? 'Вспышка недоступна: разрешите сайту доступ к камере' : isIOS ? 'Вспышка не включилась: на iPhone нужен iOS 17.5 или новее. Используйте вкладку «Экран»' : 'Вспышка недоступна: разрешите доступ к камере (нужен Chrome на Android)', 4000);
 }
-gestures($('#torchArea'), {
-  get: () => cfg.torchLvl,
-  set: v => { cfg.torchLvl = v; renderTorch(); },
-  end: () => save('torchLvl'),
-  double: toggleTorch
-});
-$('#torchBtn').addEventListener('click', toggleTorch);
+gestures($('#torchArea'), { double: toggleTorch });
+$('#torchBtn').addEventListener('click', e => { if (e.detail > 1) return; toggleTorch(); }); // второй тап двойного касания не гасит только что включённое
+$('#qSos').onclick = () => startMode(modeById('sos'));
+$('#qStrobe').onclick = () => openSheet(modeById('strobe'));
+$('#qTimer').onclick = () => pickTimer();
+const renderQuick = () => { $('#qTimerV').textContent = cfg.timer ? fmtMin(cfg.timer) : 'Таймер'; $('#qTimer').classList.toggle('on', !!cfg.timer); };
 
 /* ===== вкладка «Экран» ===== */
 const COLORS = ['#ffffff', '#ffd9a0', '#dcecff', '#ff2a2a', '#2aff6a', '#3a6bff', '#ff4fd8'];
@@ -436,16 +543,17 @@ function renderScreen() {
   document.querySelectorAll('#colors button').forEach(b => b.classList.toggle('sel', b.dataset.c === cfg.screenColor));
   const custom = !COLORS.includes(cfg.screenColor);
   $('#pick').classList.toggle('sel', custom); $('#pickIn').value = cfg.screenColor;
-  if (custom) $('#pick').style.background = cfg.screenColor;
+  $('#pick').style.background = custom ? cfg.screenColor : ''; $('#colSw').style.background = cfg.screenColor;
   hex2rgb(cfg.screenColor).forEach((v, i) => { const k = 'RGB'[i]; $('#r' + k).value = v; $('#v' + k).textContent = v; });
 }
-$('#colors').innerHTML = COLORS.map(c => `<button data-c="${c}" style="background:${c}"></button>`).join('')
-  + `<label id="pick" class="pick" title="Любой цвет">🎨<input type="color" id="pickIn"></label>`;
+$('#colors').innerHTML = COLORS.map((c, i) => `<button data-c="${c}" style="background:${c}" aria-label="${['Белый', 'Тёплый', 'Холодный', 'Красный', 'Зелёный', 'Синий', 'Розовый'][i]}"></button>`).join('')
+  + `<button id="pick" class="pick" aria-label="Свой цвет"></button>`;
+$('#pick').onclick = () => { $('#colSheet').hidden = false; };
+$('#colSheet').addEventListener('click', e => { if (e.target.id === 'colSheet' || e.target.id === 'colOk') $('#colSheet').hidden = true; });
 $('#colors').addEventListener('click', e => { const c = e.target.dataset.c; if (c) { cfg.screenColor = c; save('screenColor'); renderScreen(); } });
 const setColor = c => { cfg.screenColor = c; save('screenColor'); renderScreen(); if (active === 'screen') glow.style.background = c; };
 $('#pickIn').addEventListener('input', e => setColor(e.target.value));
 ['R', 'G', 'B'].forEach(k => $('#r' + k).addEventListener('input', () => setColor(rgb2hex(['R', 'G', 'B'].map(x => +$('#r' + x).value)))));
-$('#rgbBox').addEventListener('pointerdown', e => e.stopPropagation());
 $('#colors').addEventListener('pointerdown', e => e.stopPropagation());
 function startScreen() {
   stopAll(); active = 'screen';
@@ -453,7 +561,7 @@ function startScreen() {
   glow.classList.add('fade'); glow.style.background = cfg.screenColor;
   requestAnimationFrame(() => glow.style.opacity = cfg.screenLvl);
   setTimeout(() => glow.classList.remove('fade'), 500);
-  wake(true); startTimer(cfg.timer);
+  wake(); startTimer(cfg.timer);
   document.documentElement.requestFullscreen?.().catch(() => {});
 }
 gestures($('#screenArea'), {
@@ -466,7 +574,7 @@ gestures($('#screenArea'), {
 /* ===== сцена (полный экран) ===== */
 let idleT;
 function showStage(title) {
-  $('#stageTitle').textContent = title; $('#stageLabel').textContent = '';
+  $('#stageTitle').textContent = title; $('#stageLabel').textContent = ''; renderSound();
   stage.hidden = false; poke();
 }
 function poke() { stage.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => stage.classList.add('idle'), 3000); }
@@ -489,11 +597,18 @@ gestures(stage, {
   double: () => { if (!locked) stopAll(); },
   tap: poke
 });
-$('#stopBtn').addEventListener('click', stopAll);
+$('#stopBtn').addEventListener('click', () => stopAll());
+/* звук Морзе: одна настройка на всё приложение */
+function renderSound() {
+  document.querySelectorAll('[data-sound]').forEach(b => { if (b.type === 'checkbox') b.checked = cfg.sound; else b.innerHTML = icon(cfg.sound ? 'sound' : 'mute'); });
+  $('#soundBtn').hidden = !Engine.mode?.morse;
+}
+function setSound(v) { cfg.sound = v; save('sound'); if (v && Engine.mode?.morse) Tone.unlock(); renderSound(); }
+document.querySelectorAll('[data-sound]').forEach(b => b.type === 'checkbox' ? b.addEventListener('change', () => setSound(b.checked)) : b.addEventListener('click', () => { setSound(!cfg.sound); poke(); }));
 let holdT;
 $('#lockBtn').addEventListener('pointerdown', () => {
-  if (!locked) { locked = true; stage.classList.add('locked'); $('#lockBtn').textContent = '🔒'; toast('🔒 Блокировка. Удерживайте замок 2 сек, чтобы снять'); return; }
-  holdT = setTimeout(() => { locked = false; stage.classList.remove('locked'); $('#lockBtn').textContent = '🔓'; navigator.vibrate?.(60); toast('🔓 Разблокировано'); poke(); }, 2000);
+  if (!locked) { locked = true; stage.classList.add('locked'); $('#lockBtn').innerHTML = icon('lock'); toast('Блокировка. Удерживайте замок 2 сек, чтобы снять'); return; }
+  holdT = setTimeout(() => { locked = false; stage.classList.remove('locked'); $('#lockBtn').innerHTML = icon('unlock'); navigator.vibrate?.(60); toast('Разблокировано'); poke(); }, 2000);
 });
 ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => $('#lockBtn').addEventListener(ev, () => clearTimeout(holdT)));
 stage.addEventListener('pointerdown', () => { if (locked) { stage.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => stage.classList.add('idle'), 2000); } });
@@ -503,20 +618,21 @@ const Engine = {
   mode: null, run: 0, st: {}, raf: 0, t0: 0, prev: 0, useScreen: true, useTorch: false, p: {},
   async start(m, opt = {}) {
     stopAll();
+    if (m.alarm || m.morse && cfg.sound) Tone.unlock(); // здесь, пока действует касание: дальше — ожидание камеры
     const run = this.run; // любой «стоп» или другой запуск увеличит номер — тогда этот запуск отменяется
     this.onDone = opt.onDone || null;
     this.p = opt.params || paramsOf(m); this.st = {}; this.mode = m;
     this.useScreen = m.screenOnly || cfg.target !== 'torch';
     this.useTorch = !m.screenOnly && cfg.target !== 'screen';
     if (opt.target) { this.useScreen = opt.target !== 'torch'; this.useTorch = opt.target !== 'screen'; }
-    if (this.useTorch && !(await Torch.init())) {
-      this.useTorch = false; this.useScreen = true; if (run === this.run) torchFail();
-    }
-    if (run !== this.run) { if (!active) Torch.release(); return; }
+    const lit = !this.useTorch || await Torch.init();
+    if (run !== this.run) return; // камеру, если она успела открыться, закрыл тот, кто нас остановил
+    if (!lit) { this.useTorch = false; this.useScreen = true; torchFail(); }
+    const thr = this.useTorch ? probe(m, this.p).thr : 0;
     const st = this.st;
     try { await m.init?.(st, this.p); }
-    catch (e) { if (run !== this.run) return; this.mode = null; toast('⚠️ Нет доступа: ' + (e.name === 'NotAllowedError' ? 'разрешите микрофон' : e.message)); return; }
-    if (run !== this.run) { try { m.stop?.(st); } catch {} if (!active) Torch.release(); return; }
+    catch (e) { if (run !== this.run) return; stopAll(); toast('Нет доступа: ' + (e.name === 'NotAllowedError' ? 'разрешите микрофон' : e.message)); return; }
+    if (run !== this.run) { try { m.stop?.(st); } catch {} return; }
     active = 'mode';
     if (!opt.temp) { cfg.last = m.id; save('last'); cfg.uses[m.id] = (cfg.uses[m.id] || 0) + 1; save('uses'); renderLast(); renderModes(); }
     showStage(m.name);
@@ -527,7 +643,7 @@ const Engine = {
     // вспышка переключается с задержкой — Морзе через неё передаём не быстрее 0.75×, чтобы приёмник читал без ошибок
     if (m.morse && this.useTorch) this.speed = Math.min(this.speed, .75);
     this.t0 = performance.now(); this.prev = 0;
-    wake(true); startTimer(opt.temp ? 0 : cfg.timer);
+    wake(); startTimer(opt.temp ? 0 : cfg.timer);
     if (m.full) window.applyArea?.(glow, { shape: 'full' }); // передача светит всем экраном, какой бы ни была выбранная «область света»
     const loop = () => {
       if (!this.mode) return;
@@ -535,11 +651,13 @@ const Engine = {
       const r = this.mode.f(rt * this.speed, this.st, this.p, rt) || {};
       const l = clamp(r.l ?? 0);
       if (this.useScreen && !m.ticker) { glow.style.background = r.c || cfg.screenColor; glow.style.opacity = l * (m.full ? 1 : cfg.master); }
-      if (this.useTorch) Torch.setLevel(r.torch ?? l);
-      if (cfg.vibrate && l > .5 && this.prev <= .5) navigator.vibrate?.(35);
+      if (this.useTorch) Torch.setLevel(l, thr);
+      if (m.alarm) Tone.set(l > .5, Math.min(1, .1 + rt / 30), 880); // будильник звучит всё громче
+      else if (m.morse) Tone.set(l > .5 && cfg.sound);
+      if (cfg.vibrate && !m.full && !m.live && l > .5 && this.prev <= .5) navigator.vibrate?.(35);
       this.prev = l;
-      if (r.label !== undefined && $('#stageLabel').textContent !== r.label) $('#stageLabel').textContent = r.label;
-      if (r.done) { const cb = this.onDone; this.onDone = null; stopAll(); if (cb) cb(); else toast('🌙 Готово'); return; }
+      const lab = r.label ?? ''; if ($('#stageLabel').textContent !== lab) $('#stageLabel').textContent = lab;
+      if (r.done) { const cb = this.onDone; this.onDone = null; stopAll(); if (cb) cb(); else toast('Готово'); return; }
       this.raf = requestAnimationFrame(loop);
     };
     loop();
@@ -555,9 +673,12 @@ const Engine = {
 /* ===== список режимов ===== */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const openCats = new Set();
+/* живой огонёк режима: мигает в своём ритме и цвете (preview.js) */
+const lamp = m => `<span class="lamp" data-m="${m.id}"></span>`;
+const starIcon = on => icon(on ? 'starf' : 'star');
 function renderModes() {
   const pinned = id => cfg.favs.includes(id);
-  const card = m => `<button class="mode" data-id="${m.id}"><span class="st ${pinned(m.id) ? 'on' : ''}" data-fav="${m.id}">${pinned(m.id) ? '📌' : '📍'}</span><span class="ic">${m.ic}</span><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`;
+  const card = m => `<button class="mode" data-id="${m.id}"><span class="st ${pinned(m.id) ? 'on' : ''}" data-fav="${m.id}" aria-label="Закрепить">${starIcon(pinned(m.id))}</span>${lamp(m)}<b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`;
   const q = ($('#modeSearch').value || '').trim().toLowerCase();
   let h = '';
   if (q) {
@@ -568,16 +689,16 @@ function renderModes() {
     const used = Object.entries(cfg.uses).sort((a, b) => b[1] - a[1]).map(([id]) => modeById(id)).filter(m => m && !pinned(m.id)).slice(0, 8);
     const main = [...pins, ...used];
     for (const id of POPULAR) { if (main.length >= 12) break; const m = modeById(id); if (m && !main.includes(m)) main.push(m); }
-    if (pins.length) h += `<div class="cat">📌 Закреплённые</div><div class="grid">${pins.map(card).join('')}</div>`;
+    if (pins.length) h += `<div class="cat">Закреплённые</div><div class="grid">${pins.map(card).join('')}</div>`;
     const rest = main.slice(pins.length);
-    h += `<div class="cat">⭐ Основные${used.length ? ' · часто используемые' : ''}</div><div class="grid">${rest.map(card).join('')}</div>`;
-    h += `<div class="cat">📂 Все режимы · ${MODES.length}</div>`;
+    h += `<div class="cat">Основные${used.length ? ' · часто используемые' : ''}</div><div class="grid">${rest.map(card).join('')}</div>`;
+    h += `<div class="cat">Все режимы · ${MODES.length}</div>`;
     for (const c of CATS) {
       const ms = MODES.filter(m => m.cat === c);
       h += `<details class="fold" data-cat="${c}" ${openCats.has(c) ? 'open' : ''}><summary>${c}<span>${ms.length}</span></summary><div class="grid">${ms.map(card).join('')}</div></details>`;
     }
   }
-  $('#modeList').innerHTML = h;
+  $('#modeList').innerHTML = h; window.lampScan?.();
   $('#modeList').querySelectorAll('details').forEach(d => d.addEventListener('toggle', () => d.open ? openCats.add(d.dataset.cat) : openCats.delete(d.dataset.cat)));
 }
 $('#modeSearch').addEventListener('input', renderModes);
@@ -591,9 +712,9 @@ $('#modeList').addEventListener('click', e => {
 });
 function renderLast() {
   const m = modeById(cfg.last), b = $('#lastBtn');
-  b.hidden = !m; if (m) b.innerHTML = `↻ Повторить: ${m.ic} ${esc(m.name)}`;
+  b.hidden = !m; if (m) b.innerHTML = `${icon('rotate')}<span>Повторить: ${esc(m.name)}</span>${lamp(m)}`; window.lampScan?.();
 }
-$('#lastBtn').addEventListener('click', () => { const m = modeById(cfg.last); if (m) Engine.start(m); });
+$('#lastBtn').addEventListener('click', () => { const m = modeById(cfg.last); if (m) startMode(m); });
 
 /* ===== шторка режима ===== */
 let sheetMode = null;
@@ -603,29 +724,32 @@ function seg(el, items, cur, onPick) {
 }
 const TIMERS = [[0, 'Нет'], [1, '1 мин'], [5, '5'], [15, '15'], [30, '30'], [60, '60']];
 const fmtMin = m => { const s = Math.round(m * 60); return s >= 3600 ? Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function pickTimer() {
+  const s = Math.round((cfg.timer || 5) * 60);
+  openWheel('Выключить через', [{ vals: range(0, 23), init: Math.floor(s / 3600), unit: 'ч' }, { vals: range(0, 59), init: Math.floor(s / 60) % 60, unit: 'мин' }, { vals: range(0, 59), init: s % 60, unit: 'сек' }], '<p class="dlg-sub">Ноль — не выключать</p>')
+    .then(r => { if (r) { cfg.timer = (r[0] * 3600 + r[1] * 60 + r[2]) / 60; save('timer'); if (active === 'torch') startTimer(cfg.timer); } renderTimers(); });
+}
 function timerSeg(el) {
   const preset = TIMERS.some(([v]) => v === cfg.timer);
-  const items = [[0, 'Нет'], ['c', preset ? '⏱ Своё' : '⏱ ' + fmtMin(cfg.timer)], ...TIMERS.slice(1)];
+  const items = [[0, 'Нет'], ['c', preset ? 'Своё' : fmtMin(cfg.timer)], ...TIMERS.slice(1)];
   seg(el, items, preset ? cfg.timer : 'c', v => {
     if (v !== 'c') { cfg.timer = +v; save('timer'); renderTimers(); return; }
-    const s = Math.round((preset ? 2.5 : cfg.timer) * 60);
-    openWheel('Выключить через', [{ vals: range(0, 23), init: Math.floor(s / 3600), unit: 'ч' }, { vals: range(0, 59), init: Math.floor(s / 60) % 60, unit: 'мин' }, { vals: range(0, 59), init: s % 60, unit: 'сек' }])
-      .then(r => { if (r) { const m = (r[0] * 3600 + r[1] * 60 + r[2]) / 60; cfg.timer = m > 0 ? m : 0; save('timer'); } renderTimers(); });
+    pickTimer();
   });
 }
-function renderTimers() { timerSeg($('#timerSeg')); if (!$('#sheet').hidden) timerSeg($('#shTimer')); }
+function renderTimers() { timerSeg($('#timerSeg')); renderQuick(); if (!$('#sheet').hidden) timerSeg($('#shTimer')); }
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 function openSheet(m) {
   sheetMode = m;
-  $('#shIc').innerHTML = m.ic; $('#shName').textContent = m.name; $('#shDesc').textContent = m.desc;
-  $('#shFav').textContent = cfg.favs.includes(m.id) ? '📌' : '📍';
+  $('#shIc').innerHTML = lamp(m); window.lampScan?.(); $('#shName').textContent = m.name; $('#shDesc').textContent = m.desc;
+  $('#shFav').innerHTML = starIcon(cfg.favs.includes(m.id));
   const pw = $('#shParam'); pw.innerHTML = '';
   if (m.param) {
     const P = m.param, v = paramsOf(m)[P.key];
     if (P.type === 'color') {
       pw.innerHTML = `<label>${P.label}</label><div class="colorrow"><input type="color" id="pIn" value="${v}"><span>Нажмите на квадрат — откроется палитра</span></div>`;
     } else if (P.type === 'text') {
-      pw.innerHTML = `<label>${P.label}</label><input type="text" id="pIn" maxlength="80" value="${String(v).replace(/"/g, '&quot;')}">`;
+      pw.innerHTML = `<label>${P.label}</label><input type="text" id="pIn" maxlength="80" value="${esc(v)}">`;
     } else {
       pw.innerHTML = `<label>${P.label} <b id="pV">${v}${P.unit}</b></label><input type="range" id="pIn" min="${P.min}" max="${P.max}" step="${P.step}" value="${v}">`;
       $('#pIn').oninput = e => $('#pV').textContent = e.target.value + P.unit;
@@ -636,12 +760,12 @@ function openSheet(m) {
   $('#shTargetWrap').hidden = !!m.screenOnly;
   const noT = Torch.unusable();
   if (noT && cfg.target !== 'screen') cfg.target = 'screen';
-  seg($('#shTarget'), [['torch', '🔦 Вспышка', noT], ['screen', '⬜ Экран'], ['both', '🔦+⬜ Оба', noT]], cfg.target, v => { cfg.target = v; save('target'); });
+  seg($('#shTarget'), [['torch', '<svg class="i"><use href="#i-torch"/></svg> Вспышка', noT], ['screen', '<svg class="i"><use href="#i-screen"/></svg> Экран'], ['both', '<svg class="i"><use href="#i-both"/></svg> Оба', noT]], cfg.target, v => { cfg.target = v; save('target'); });
   $('#sheet').hidden = false;
   timerSeg($('#shTimer'));
 }
 $('#shSpeed').oninput = e => $('#shSpeedV').textContent = e.target.value + '×';
-$('#shFav').onclick = () => { toggleFav(sheetMode.id); $('#shFav').textContent = cfg.favs.includes(sheetMode.id) ? '📌' : '📍'; toast(cfg.favs.includes(sheetMode.id) ? '📌 Закреплено сверху' : 'Откреплено'); };
+$('#shFav').onclick = () => { toggleFav(sheetMode.id); $('#shFav').innerHTML = starIcon(cfg.favs.includes(sheetMode.id)); toast(cfg.favs.includes(sheetMode.id) ? 'Закреплено сверху' : 'Откреплено'); };
 $('#shCancel').onclick = () => $('#sheet').hidden = true;
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('#sheet').hidden = true; });
 $('#shStart').onclick = () => {
@@ -652,7 +776,7 @@ $('#shStart').onclick = () => {
   }
   if (!m.noSpeed) { cfg.speeds[m.id] = +$('#shSpeed').value; save('speeds'); }
   $('#sheet').hidden = true;
-  Engine.start(m);
+  startMode(m);
 };
 
 /* ===== настройки ===== */
@@ -660,28 +784,35 @@ function renderTimerSeg() { timerSeg($('#timerSeg')); }
 if ('vibrate' in navigator) { $('#vibChk').checked = cfg.vibrate; $('#vibChk').onchange = e => { cfg.vibrate = e.target.checked; save('vibrate'); }; }
 else { $('#vibCard').hidden = true; cfg.vibrate = false; }
 function updateTorchInfo() {
-  $('#torchInfo').textContent = Torch.supported === false ? (isIOS ? 'Вспышка не включилась. На iPhone сайты управляют вспышкой только с iOS 17.5; проверьте и доступ к камере. Все режимы работают через свет экрана.' : 'Вспышка недоступна. Проверьте разрешение камеры для сайта и используйте Chrome.') : Torch.supported ? '✅ Вспышка работает.' : 'Нажмите кнопку на вкладке «Вспышка», чтобы проверить (браузер спросит доступ к камере — это нужно для вспышки, снимков не делается).';
+  $('#torchInfo').textContent = Torch.supported === false ? (isIOS ? 'Вспышка не включилась. На iPhone сайты управляют вспышкой только с iOS 17.5; проверьте и доступ к камере. Все режимы работают через свет экрана.' : 'Вспышка недоступна. Проверьте разрешение камеры для сайта и используйте Chrome.') : Torch.supported ? 'Вспышка работает.' : 'Нажмите кнопку на вкладке «Вспышка», чтобы проверить (браузер спросит доступ к камере — это нужно для вспышки, снимков не делается).';
 }
 navigator.getBattery?.().then(b => {
   const upd = () => {
     const p = Math.round(b.level * 100);
-    $('#batInfo').textContent = `${p}%${b.charging ? ' · заряжается ⚡' : ''}`;
+    $('#batInfo').textContent = `${p}%${b.charging ? ' · заряжается' : ''}`;
     const low = p <= 20 && !b.charging;
-    $('#batChip').hidden = !low; $('#batChip').textContent = `🔋 ${p}% — вспышка быстро разряжает`;
+    $('#batChip').hidden = !low; $('#batChip').textContent = `${p}% — вспышка быстро разряжает`;
   };
   upd(); b.addEventListener('levelchange', upd); b.addEventListener('chargingchange', upd);
 }).catch(() => {});
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-$('#installState').textContent = standalone ? '✅ Приложение установлено.' : 'Сейчас открыто в браузере.';
+$('#installState').textContent = standalone ? 'Приложение установлено.' : 'Сейчас открыто в браузере.';
 
 /* ===== Морзе: язык, подвкладки ===== */
 let mLang = S.get('mLang', 'ru');
 seg($('#mLang'), [['ru', 'RU'], ['en', 'EN']], mLang, v => { mLang = v; S.set('mLang', v); renderDec(); renderAbc(); Rx.render(true); padRender(); });
-seg($('#mSub'), [['chat', '💬 Чат'], ['tx', '📤 Передать'], ['rx', '📷 Принять'], ['id', '🔎 Что мигает'], ['ref', '📚 Справочник'], ['dec', '⌨️ Расшифровать'], ['abc', '🔤 Азбука']], 'chat', v => {
+/* четыре раздела; у «Принять» и «Справки» внутри — свои страницы, запоминается последняя */
+const SUBS = { chat: [['chat']], tx: [['tx']], rx: [['rx', 'Сообщение'], ['id', 'Что мигает?']], help: [['ref', 'Справочник'], ['dec', 'Расшифровать'], ['abc', 'Азбука']] };
+const subLast = { chat: 'chat', tx: 'tx', rx: 'rx', help: 'ref' };
+function showSub(v) {
+  const g = Object.keys(SUBS).find(k => SUBS[k].some(x => x[0] === v)); subLast[g] = v;
+  $('#mSub').querySelectorAll('button').forEach(b => b.classList.toggle('sel', b.dataset.v === g));
+  $('#mSub2').hidden = SUBS[g].length < 2; seg($('#mSub2'), SUBS[g], v, showSub);
   ['chat', 'tx', 'rx', 'id', 'ref', 'dec', 'abc'].forEach(k => $('#m-' + k).hidden = k !== v);
   window.onMorseSub?.(v);
   if (v !== 'rx' && v !== 'chat' && v !== 'id') Rx.stop();
-});
+}
+seg($('#mSub'), [['chat', '<svg class="i"><use href="#i-chat"/></svg><span>Чат</span>'], ['tx', '<svg class="i"><use href="#i-tx"/></svg><span>Передать</span>'], ['rx', '<svg class="i"><use href="#i-camera"/></svg><span>Принять</span>'], ['help', '<svg class="i"><use href="#i-book"/></svg><span>Справка</span>']], 'chat', g => showSub(subLast[g]));
 
 /* --- декодер: я пишу, что увидел --- */
 /* клавиатура iPhone сама меняет «...» на «…» и «--» на «—» — возвращаем обратно */
@@ -712,7 +843,7 @@ $('.keys').addEventListener('click', e => {
   navigator.vibrate?.(k === '.' ? 20 : k === '-' ? 60 : 10);
   renderDec();
 });
-seg($('#decMode'), [['keys', '⌨️ Точки и тире'], ['tap', '👆 Отстучать ритм']], 'keys', v => {
+seg($('#decMode'), [['keys', 'Точки и тире'], ['tap', 'Отстучать ритм']], 'keys', v => {
   $('#decKeys').hidden = v !== 'keys'; $('#decTap').hidden = v !== 'tap';
 });
 
@@ -720,16 +851,16 @@ seg($('#decMode'), [['keys', '⌨️ Точки и тире'], ['tap', '👆 О�
 function renderAbc() {
   const tab = mLang === 'ru' ? M_CYR : M_LAT;
   const cell = ([ch, c]) => `<button class="abcell" data-c="${c}"><b>${ch}</b><span>${pretty(c)}</span></button>`;
-  $('#abcGrid').innerHTML = Object.entries(tab).map(cell).join('') + Object.entries(M_NUM).map(cell).join('');
+  $('#abcGrid').innerHTML = Object.entries(tab).map(cell).join('') + Object.entries(mLang === 'ru' ? M_NUM_RU : M_NUM).map(cell).join('');
 }
 $('#abcGrid').addEventListener('click', e => {
   const b = e.target.closest('.abcell'); if (!b || b.dataset.busy) return;
-  const code = b.dataset.c, u = 150, vib = []; let t = 0; b.dataset.busy = 1;
+  const code = b.dataset.c, u = 150, vib = []; let t = 0; b.dataset.busy = 1; if (cfg.sound) Tone.unlock();
   for (const s of code) {
     const d = s === '.' ? u : 3 * u; vib.push(d, u);
-    setTimeout(() => b.classList.add('lit'), t); setTimeout(() => b.classList.remove('lit'), t + d); t += d + u;
+    setTimeout(() => { b.classList.add('lit'); if (cfg.sound) Tone.set(true); }, t); setTimeout(() => { b.classList.remove('lit'); Tone.set(false); }, t + d); t += d + u;
   }
-  setTimeout(() => delete b.dataset.busy, t);
+  setTimeout(() => { delete b.dataset.busy; Tone.off(); }, t);
   navigator.vibrate?.(vib);
 });
 
@@ -898,8 +1029,6 @@ class MorseListener {
     const tx = this.late && r.text.trim() ? '…' + r.text.trimStart().slice(1) : r.text;
     return { text: this.done + tx, session: tx, pending: r.pending, D: r.e.u };
   }
-  dropLast() { const a = this.segs; if (a.length && a[a.length - 1].s) a.pop(); if (a.length && !a[a.length - 1].s) a.pop();
-  }
   stop(t) { if (this.state) this.edge(0, t); this.close(); this.state = 0; }
 }
 const showListen = (r, curEl, textEl, ph) => {
@@ -969,14 +1098,14 @@ const Rx = {
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: this.facing || 'environment' }, ...this.base } });
-    } catch (e) { if (run === this.run) toast('⚠️ Нет доступа к камере — разрешите его в настройках браузера'); return; }
+    } catch (e) { if (run === this.run) toast('Нет доступа к камере — разрешите его в настройках браузера'); return; }
     if (run !== this.run) { stream.getTracks().forEach(t => t.stop()); return; }
     this.stream = stream;
     const v = $('#rxVideo'); v.srcObject = stream; await v.play().catch(() => {});
     if (run !== this.run) return;
     this.ident?.reset();
     this.setupCamera();
-    $('#rxStart').hidden = true; wake(true);
+    $('#rxStart').hidden = true; wake();
     this.cv.width = this.cv.height = 64;
     this.ctx = this.cv.getContext('2d', { willReadFrequently: true }); this.ctx.imageSmoothingQuality = 'high';
     this.resetSense(); this.state = 0; this.cand = null; this.candN = 0; this.reg = null; this.colorSeen = false;
@@ -990,7 +1119,7 @@ const Rx = {
     this.stream.getTracks().forEach(t => t.stop()); this.stream = null;
     this.L.stop(this.now || performance.now()); this.state = 0; this.render(true);
     $('#rxVideo').srcObject = null; $('#rxStart').hidden = false; $('#rxLamp').classList.remove('on');
-    if (!active) wake(false);
+    wake();
   },
   next(run) {
     const v = $('#rxVideo');
@@ -1200,7 +1329,7 @@ const Rx = {
       if (this.cand === null) this.cand = t;
       if (++this.candN >= 2) {
         this.state = want;
-        if (want) { this.colorSeen = false; this.L.mute = false; this.L.edge(1, this.cand); navigator.vibrate?.(12); }
+        if (want) { this.colorSeen = false; this.L.mute = false; this.L.edge(1, this.cand); }
         else if (this.colorSeen) this.L.cancel(); // это был цветной код, а не тире Морзе
         else this.L.edge(0, this.cand);
         this.cand = null; this.candN = 0;
@@ -1242,7 +1371,7 @@ padEl.addEventListener('pointerdown', e => { e.preventDefault(); padEl.setPointe
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => padEl.addEventListener(ev, () => padEdge(0)));
 padEl.addEventListener('contextmenu', e => e.preventDefault());
 $('#tapClear').onclick = () => { Pad.L.clear(); padRender(); };
-const copyText = t => { const s = t.trim(); if (!s) return; navigator.clipboard?.writeText(s).then(() => toast('📋 Скопировано'), () => toast(s)); };
+const copyText = t => { const s = t.trim(); if (!s) return; navigator.clipboard?.writeText(s).then(() => toast('Скопировано'), () => toast(s)); };
 $('#tapCopy').onclick = () => copyText(Pad.L.view(performance.now()).text);
 $('#rxCopy').onclick = () => copyText(Rx.L.view(Rx.now || performance.now()).text);
 
@@ -1256,10 +1385,21 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
   if (b.dataset.tab !== 'morse') Rx.stop();
 }));
 const TORCH_HINT = $('#torchHint').innerHTML;
+$('#ver').textContent = 'Light Live v' + VERSION + ' · работает офлайн';
 if (isIOS && S.get('torchOk', null) !== true) {
   $('#torchHint').innerHTML = 'На iPhone вспышка работает с iOS 17.5 —<br>нажмите кнопку, чтобы проверить. Не включится — вкладка «Экран»';
   document.querySelector('nav button[data-tab="screen"]').click();
 }
 
-renderTorch(); renderScreen(); renderModes(); renderLast(); renderTimerSeg(); updateTorchInfo();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+renderTorch(); renderScreen(); renderModes(); renderLast(); renderTimerSeg(); updateTorchInfo(); renderSound();
+if ('serviceWorker' in navigator) {
+  // новая версия скачивается целиком в фоне; как только готова — перезагружаемся, если это никому не помешает
+  const had = !!navigator.serviceWorker.controller; let done = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had || done) return; done = true;
+    if (!active && !needWake() && $('#sheet').hidden && $('#dlg').hidden && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) location.reload();
+    else toast('Обновление готово — появится при следующем открытии');
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  navigator.serviceWorker.ready.then(r => r.active?.postMessage('assets')); // докачать шрифты и маяки для работы без сети
+}

@@ -1,22 +1,34 @@
-const CACHE = 'lightlive-v11';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'ticker.js', 'extra.js', 'signals.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
-const FONTS = ['lighthouses.json',"fonts/amatic.woff2","fonts/balsam.woff2","fonts/bubbles.woff2","fonts/caveat.woff2","fonts/comfort.woff2","fonts/dela.woff2","fonts/glitch.woff2","fonts/handjet.woff2","fonts/jbmono.woff2","fonts/kelly.woff2","fonts/lobster.woff2","fonts/marck.woff2","fonts/monts.woff2","fonts/neucha.woff2","fonts/oswald.woff2","fonts/pacifico.woff2","fonts/playfair.woff2","fonts/press.woff2","fonts/rubik.woff2","fonts/rubmono.woff2","fonts/ruslan.woff2","fonts/russo.woff2","fonts/seymour.woff2","fonts/slab.woff2","fonts/sofiaxc.woff2","fonts/stalin.woff2","fonts/tektur.woff2","fonts/unbound.woff2","fonts/vibes.woff2","fonts/wet.woff2","fonts/yeseva.woff2"];
+/* Приложение открывается сразу из сохранённой копии и не ждёт сети: фонарик нужен и там, где связь плохая.
+   Новая версия скачивается целиком в фоне (install) и подменяет старую разом — файлы разных версий не смешиваются. */
+const CACHE = 'lightlive-v12', ASSETS = 'lightlive-assets-1'; // ASSETS — шрифты и база маяков: не меняются, при обновлении не скачиваются заново
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'ticker.js', 'extra.js', 'concert.js', 'signals.js', 'preview.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+const BIG = ['lighthouses.json', ...'amatic balsam bubbles caveat comfort dela glitch handjet jbmono kelly lobster marck monts neucha oswald pacifico playfair press rubik rubmono ruslan russo seymour slab sofiaxc stalin tektur unbound vibes wet yeseva'.split(' ').map(f => `fonts/${f}.woff2`)];
 self.addEventListener('install', e => {
-  // приложение — обязательно; шрифты — по возможности, их сбой не должен мешать обновлению
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))).then(() => Promise.allSettled(FONTS.map(f => c.add(f))))));
-  self.skipWaiting();
+  e.waitUntil((async () => {
+    await (await caches.open(CACHE)).addAll(FILES.map(f => new Request(f, { cache: 'reload' })));
+    self.skipWaiting();
+  })());
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))));
-  self.clients.claim();
+  e.waitUntil((async () => {
+    // на этом же адресе живут другие сайты со своими кэшами — убираем только собственные старые
+    for (const k of await caches.keys()) if (k.startsWith('lightlive-') && k !== CACHE && k !== ASSETS) await caches.delete(k);
+    await self.clients.claim();
+  })());
+});
+/* шрифты и маяки докачиваем, когда страница попросит: это не должно задерживать обновление */
+self.addEventListener('message', e => {
+  if (e.data !== 'assets') return;
+  e.waitUntil((async () => { const c = await caches.open(ASSETS); for (const f of BIG) if (!(await c.match(f))) await c.add(f).catch(() => {}); })());
 });
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-  const font = e.request.url.includes('/fonts/');
-  // сверяемся с сервером, а не с кэшем браузера: иначе после обновления 10 минут могли бы смешаться новая страница и старый скрипт
-  let q = e.request; try { if (!font) q = new Request(e.request, { cache: 'no-cache' }); } catch {}
-  const net = () => fetch(q).then(r => { if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); } return r; });
-  const old = () => caches.match(e.request, { ignoreSearch: true });
-  // шрифты не меняются — сразу из кэша; остальное сначала из сети (чтобы приходили обновления), без сети — из кэша
-  e.respondWith(font ? old().then(r => r || net()) : net().catch(old));
+  const q = e.request, url = new URL(q.url);
+  if (q.method !== 'GET' || url.origin !== location.origin) return;
+  e.respondWith((async () => {
+    const hit = await (await caches.open(CACHE)).match(q.mode === 'navigate' ? './' : q, { ignoreSearch: true }) || await (await caches.open(ASSETS)).match(q, { ignoreSearch: true });
+    if (hit) return hit;
+    const r = await fetch(q);
+    if (r.ok && /\/fonts\/|lighthouses\.json$/.test(url.pathname)) { const copy = r.clone(); e.waitUntil(caches.open(ASSETS).then(c => c.put(q, copy))); }
+    return r;
+  })());
 });

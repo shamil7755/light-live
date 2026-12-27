@@ -125,11 +125,11 @@ let edA = null;
 function openAreaEditor() {
   edA = { ...cfg.area }; if (edA.shape === 'full') edA = { shape: 'round', x: .1, y: .3, w: .8, h: .4 };
   $('#areaEd').hidden = false; $('#areaLight').style.background = cfg.screenColor; drawEd();
-  seg($('#areaShape'), [['rect', '▭ Прямо'], ['round', '▢ Скругл.'], ['oval', '⬭ Овал'], ['ring', '◯ Кольцо']], edA.shape, v => { edA.shape = v; drawEd(); });
+  seg($('#areaShape'), [['rect', 'Прямо'], ['round', 'Скругл.'], ['oval', 'Овал'], ['ring', 'Кольцо']], edA.shape, v => { edA.shape = v; drawEd(); });
   seg($('#areaPreset'), [['top', 'Верх'], ['mid', 'Центр'], ['bot', 'Низ'], ['strip', 'Полоса'], ['sq', 'Квадрат']], '', v => {
-    const sq = Math.min(.8, .8 * innerWidth / innerHeight);
+    const sq = .8 * Math.min(innerWidth, innerHeight), sw = sq / innerWidth, sh = sq / innerHeight; // сторона в пикселях → доли экрана
     Object.assign(edA, { top: { x: 0, y: 0, w: 1, h: .35 }, mid: { x: .1, y: .3, w: .8, h: .4 }, bot: { x: 0, y: .65, w: 1, h: .35 },
-      strip: { x: 0, y: .44, w: 1, h: .12 }, sq: { x: (1 - .8) / 2, y: .5 - sq * innerWidth / innerHeight / 2, w: .8, h: sq * innerWidth / innerHeight } }[v]);
+      strip: { x: 0, y: .44, w: 1, h: .12 }, sq: { x: (1 - sw) / 2, y: (1 - sh) / 2, w: sw, h: sh } }[v]);
     drawEd();
   });
 }
@@ -164,26 +164,28 @@ function drawEd() {
 })();
 $('#areaBtn').addEventListener('pointerdown', e => e.stopPropagation());
 $('#areaBtn').onclick = openAreaEditor;
-$('#areaOk').onclick = () => { cfg.area = edA; S.set('area', cfg.area); $('#areaEd').hidden = true; renderArea(); toast('✂️ Светиться будет только выбранная часть'); };
+$('#areaOk').onclick = () => { cfg.area = edA; S.set('area', cfg.area); $('#areaEd').hidden = true; renderArea(); toast('Светиться будет только выбранная часть'); };
 $('#areaReset').onclick = () => { cfg.area = { ...cfg.area, shape: 'full' }; S.set('area', cfg.area); $('#areaEd').hidden = true; renderArea(); toast('Светит весь экран'); };
 
 /* ===== поворот экрана во время света ===== */
 cfg.rot = S.get('rot', 'auto');
 let lockedOrient = null;
-const ROT_INFO = { auto: ['🔄', 'Автоповорот включён'], lock: ['🔒', 'Поворот заблокирован'], land: ['↔️', 'Всегда горизонтально'] };
+const ROT_INFO = { auto: ['rotate', 'Автоповорот включён'], lock: ['rotlock', 'Поворот заблокирован'], land: ['land', 'Всегда горизонтально'] };
 async function applyRot() {
   const port = innerHeight >= innerWidth;
   if (cfg.rot !== 'lock') lockedOrient = null;
   const want = cfg.rot === 'land' ? 'landscape' : cfg.rot === 'lock' ? (lockedOrient ||= port ? 'portrait' : 'landscape') : null;
   let native = false;
-  try { if (want) { await screen.orientation.lock(want); native = true; } else screen.orientation?.unlock?.(); } catch {}
+  // «авто» просим явно: у установленного приложения «разблокировать» значит вернуться к портретной ориентации
+  try { await screen.orientation.lock(want || 'any'); native = !!want; } catch {}
+  if (stage.hidden) { try { screen.orientation?.unlock?.(); } catch {} return; } // пока ждали, свет уже выключили
   // если система не умеет блокировать (iPhone) — поворачиваем содержимое сами
   const need = !native && want && ((want === 'landscape') === (innerHeight >= innerWidth));
   const ang = screen.orientation?.angle ?? window.orientation ?? 0;
   stage.style.setProperty('--rot', want === 'landscape' ? '90deg' : (ang === 270 || ang === -90 ? '90deg' : '-90deg'));
   stage.classList.toggle('rot', !!need);
   const R = $('#stageRot').style; R.width = need ? stage.clientHeight + 'px' : ''; R.height = need ? stage.clientWidth + 'px' : ''; // точный размер, без 100vh
-  $('#rotBtn').textContent = ROT_INFO[cfg.rot][0];
+  $('#rotBtn').innerHTML = icon(ROT_INFO[cfg.rot][0]);
 }
 $('#rotBtn').onclick = () => {
   cfg.rot = { auto: 'lock', lock: 'land', land: 'auto' }[cfg.rot]; S.set('rot', cfg.rot);
@@ -209,12 +211,15 @@ function saveSheet(m) {
 }
 $('#shSched').onclick = () => {
   const m = sheetMode; saveSheet(m);
+  guardFlash(probe(m, paramsOf(m), m.noSpeed ? 1 : cfg.speeds[m.id] || 1).rate, () => askTime(m));
+};
+function askTime(m) {
   let kind = 'in';
   const now = new Date(), hhmm = `${String((now.getHours() + 1) % 24).padStart(2, '0')}:00`;
   const extra = `<p class="dlg-sub">${m.name}</p><div class="seg" id="schKind"></div>
     <div id="schAt" hidden><label class="lbl">Включить ровно в</label><input type="time" id="schTime" value="${S.get('schTime', hhmm)}"></div>`;
-  const p = openWheel('⏰ Запуск по времени', [{ vals: range(0, 23), init: 0, unit: 'ч' }, { vals: range(0, 59), init: 5, unit: 'мин' }, { vals: range(0, 59), init: 0, unit: 'сек' }], extra);
-  seg($('#schKind'), [['in', '⏱ Через время'], ['at', '⏰ В точное время']], 'in', v => {
+  const p = openWheel('Запуск по времени', [{ vals: range(0, 23), init: 0, unit: 'ч' }, { vals: range(0, 59), init: 5, unit: 'мин' }, { vals: range(0, 59), init: 0, unit: 'сек' }], extra);
+  seg($('#schKind'), [['in', 'Через время'], ['at', 'В точное время']], 'in', v => {
     kind = v; $('#schAt').hidden = v !== 'at'; $('#dlgBody .wheels').hidden = v === 'at';
   });
   const timeIn = $('#schTime');
@@ -230,14 +235,15 @@ $('#shSched').onclick = () => {
     }
     $('#sheet').hidden = true; schedule(m.id, at);
   });
-};
+}
 let waitIv = 0;
 function schedule(id, at) {
   stopAll(); S.set('pending', { id, at });
   const m = modeById(id);
-  $('#waitIc').innerHTML = m.ic; $('#waitName').textContent = m.name;
+  if (m.alarm) Tone.unlock(); // звук разрешают только по касанию — берём разрешение сейчас, пока человек ставит будильник
+  $('#waitIc').innerHTML = lamp(m); window.lampScan?.(); $('#waitName').textContent = m.name;
   $('#waitAt').textContent = 'Включится в ' + new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  $('#waitBox').hidden = false; wake(true);
+  $('#waitBox').hidden = false; wake();
   clearInterval(waitIv);
   const upd = () => {
     const left = at - Date.now();
@@ -246,7 +252,7 @@ function schedule(id, at) {
   };
   upd(); waitIv = setInterval(upd, 250);
 }
-$('#waitCancel').onclick = () => { clearInterval(waitIv); $('#waitBox').hidden = true; S.set('pending', null); wake(false); toast('Отменено'); };
+$('#waitCancel').onclick = () => { clearInterval(waitIv); $('#waitBox').hidden = true; S.set('pending', null); wake(); Tone.off(); toast('Отменено'); };
 
 /* ===== новые режимы: медитация и отдых, религии и традиции, будильник ===== */
 const PHASE = { in: 'Вдох', hold: 'Задержка', out: 'Выдох', rest: 'Пауза' };
@@ -275,8 +281,8 @@ calm('bowl', '🔔', 'Поющая чаша', 'Золотой свет вспы�
 calm('stars', '✨', 'Звёздное небо', 'Тёмно-синий свет и редкие мерцания', (t, st) => { if (st.n == null || t > st.n + .6) st.n = t + .5 + Math.random() * 3; const d = t - st.n; return { l: .12 + (d > 0 && d < .6 ? .5 * Math.sin(d / .6 * Math.PI) : 0), c: '#24317a' }; });
 calm('chakra', '🧘', 'Семь чакр', 'Семь цветов по очереди, по 20 сек на каждый', t => ({ l: .8, c: cycleColors(['#ff1a1a', '#ff8a00', '#ffe600', '#00d65c', '#00b4ff', '#3a3aff', '#9b30ff'], 20)(t) }));
 calm('rain', '🌧️', 'Дождь за окном', 'Серо-голубой свет, как в дождливый вечер', t => ({ l: .3 + .12 * noise(t * 6) + .1 * noise(t * .5), c: '#7f9cb8' }));
-calm('sleep20', '😴', 'Засыпание', 'Тёплый свет постепенно гаснет и выключается', (t, st, p, rt) => { const k = 1 - rt / (p.min * 60); return k <= 0 ? { l: 0, done: true } : { l: .5 * k * k, c: '#ff9a4a', label: '' }; },
-  { noSpeed: true, param: { key: 'min', type: 'range', label: 'Гаснет за', min: 5, max: 60, step: 5, def: 20, unit: ' мин' } });
+calm('sleep20', '', 'Засыпание', 'Тёплый свет постепенно гаснет и выключается', (t, st, p, rt) => { const k = 1 - rt / (p.min * 60); return k <= 0 ? { l: 0, done: true } : { l: .5 * k * k, c: '#ff9a4a', label: '' }; },
+  { screenOnly: true, long: true, noSpeed: true, param: { key: 'min', type: 'range', label: 'Гаснет за', min: 5, max: 60, step: 5, def: 20, unit: ' мин' } });
 calm('focus', '🍅', 'Фокус 25/5', '25 мин рабочий свет, 5 мин зелёный отдых — по кругу', (t, st, p, rt) => {
   const x = rt % 1800, work = x < 1500, left = work ? 1500 - x : 1800 - x;
   return { l: work ? .9 : .5, c: work ? '#fff1dc' : '#5cff9a', label: (work ? 'Работа ' : 'Отдых ') + fmtMin(left / 60) };
@@ -302,9 +308,9 @@ faith('relSikh', '🪯', 'Сикхизм', 'Шафрановый и синий',
 faith('relNowruz', '🌱', 'Навруз', 'Весенний праздник: зелень и солнце', t => ({ l: .9, c: cycleColors(['#5cff3a', '#ffe600'], 5)(t) }));
 
 MODES.push(
-  { id: 'alarm', cat: 'Полезное', ic: '⏰', name: 'Будильник', desc: 'Яркие вспышки, чтобы проснуться. Время задаётся кнопкой ⏰', noSpeed: true,
+  { id: 'alarm', cat: 'Полезное', ic: '⏰', name: 'Будильник', desc: 'Яркие вспышки и звук, который становится всё громче. Время — кнопкой с часами', noSpeed: true, alarm: true,
     f: (t, st, p, rt) => { const x = rt % 1.2, burst = x < .6 && (x % .2) < .1; return { l: burst ? 1 : 0, c: '#ffffff' }; } },
-  { id: 'steady', cat: 'Полезное', ic: '💡', name: 'Свет по таймеру', desc: 'Ровный яркий свет. Нажмите ⏰, чтобы включить позже', noSpeed: true, f: () => ({ l: 1 }) });
+  { id: 'steady', cat: 'Полезное', ic: '💡', name: 'Свет по таймеру', desc: 'Ровный яркий свет. Кнопка с часами включит его позже', noSpeed: true, f: () => ({ l: 1 }) });
 CATS.push('Медитация и отдых', 'Религии и традиции');
 CATS.splice(CATS.indexOf('Медитация и отдых'), 1); CATS.splice(3, 0, 'Медитация и отдых');
 for (const m of MODES) if (m.morse === undefined && ['sos', 'morse', 'help', 'ok', 'custom'].includes(m.id)) m.morse = true;
@@ -316,7 +322,7 @@ const CC_ALPH = ' АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮ
 const CC_COL = ['#ff0000', '#00ff00', '#0000ff', '#ffffff'], CC_CLS = 'RGBW', CC_UNIT = .18;
 function ccEncode(text) {
   const out = []; let prev = 3;
-  for (const ch of String(text).toUpperCase().replace(/Ё/g, 'Е')) {
+  for (const ch of sendable(String(text).replace(/ё/gi, 'Е'), c => CC_ALPH.includes(c)).out) {
     let v = CC_ALPH.indexOf(ch); if (v < 0) v = CC_ALPH.indexOf('?');
     for (const t of [Math.floor(v / 27), Math.floor(v / 9) % 3, Math.floor(v / 3) % 3, v % 3]) { prev = (prev + 1 + t) % 4; out.push([prev, ch]); }
   }
@@ -344,7 +350,7 @@ function ccDecode(syms) {
 }
 function colorCodeMode(text) {
   const syms = ccEncode(text), pre = .6, start = .45, n = syms.length, total = pre + start + n * CC_UNIT + .8;
-  return { id: '_cc', name: '⚡ Цветной код', noSpeed: true, screenOnly: true, full: true, f: (t, st, p, rt) => {
+  return { id: '_cc', name: 'Цветной код', noSpeed: true, screenOnly: true, full: true, f: (t, st, p, rt) => {
     if (rt >= total) return { l: 0, done: true };
     if (rt < pre) return { l: 0 };
     if (rt < pre + start) return { l: 1, c: '#ffffff', label: '' };
@@ -355,7 +361,7 @@ function colorCodeMode(text) {
 }
 function morseOnceMode(text) {
   const items = morseItems(text), total = items.reduce((a, x) => a + x[1], 0) * U / 1000, f = seq(items, U);
-  return { id: '_tx', name: '📡 Передача Морзе', morse: true, full: true, f: t => t >= total ? { l: 0, done: true } : { ...f(t), c: '#ffffff' } };
+  return { id: '_tx', name: 'Передача Морзе', morse: true, full: true, f: t => t >= total ? { l: 0, done: true } : { ...f(t), c: '#ffffff' } };
 }
 /* приёмник цветного кода: следит за цветом света в рамке параллельно с Морзе */
 window.ColorRx = {
@@ -401,13 +407,22 @@ window.ColorRx = {
 /* ===== отправка текста светом ===== */
 const FAR_SPEED = .5; // для дали: точка 0,4 с — хватает кадров даже в темноте, когда камера снимает медленно
 let sending = false;
+/* done(true) — передано до конца, done(false) — прервали */
+function checkText(text, proto) {
+  const r = sendable(proto === 'color' ? text.replace(/ё/gi, 'Е') : text, proto === 'color' ? c => CC_ALPH.includes(c) : undefined);
+  if (!r.out) { toast('Светом можно передать только буквы, цифры и знаки препинания'); return false; }
+  if (r.lost.length) toast('Не передаются: ' + [...new Set(r.lost)].join(' '), 4000);
+  return true;
+}
+const protoRate = proto => proto === 'color' ? 1 / CC_UNIT : 0;
 async function sendLight(text, proto, how, done, speed = 1) {
   text = text.trim(); if (!text) return;
+  let full = false;
   const m = proto === 'color' ? colorCodeMode(text) : morseOnceMode(text);
   sending = true;
   // Engine.start сам вызывает stopAll в начале — поэтому «после окончания» назначаем уже после вызова
-  const p = Engine.start(m, { temp: true, target: proto === 'color' ? 'screen' : how, speed: proto === 'color' ? 1 : speed, params: {}, onDone: () => {} });
-  afterStop = () => { sending = false; done?.(); };
+  const p = Engine.start(m, { temp: true, target: proto === 'color' ? 'screen' : how, speed: proto === 'color' ? 1 : speed, params: {}, onDone: () => { full = true; } });
+  afterStop = () => { sending = false; done?.(full); };
   await p;
   if (active !== 'mode') { const f = afterStop; afterStop = null; sending = false; f && f(); }
 }
@@ -416,40 +431,43 @@ async function sendLight(text, proto, how, done, speed = 1) {
 const noTorch = () => Torch.unusable();
 let txProto = S.get('txProto', 'morse'), txHow = S.get('txHow', isIOS ? 'screen' : 'both'), txFar = S.get('txFar', 'near');
 function renderTx() {
-  seg($('#txProto'), [['morse', '📡 Морзе'], ['color', '⚡ Цветной код']], txProto, v => { txProto = v; S.set('txProto', v); renderTx(); });
+  seg($('#txProto'), [['morse', '<svg class="i"><use href="#i-signal"/></svg> Морзе'], ['color', '<svg class="i"><use href="#i-bolt"/></svg> Цветной код']], txProto, v => { txProto = v; S.set('txProto', v); renderTx(); });
   const dis = noTorch() || txProto === 'color';
   if (dis) txHow = 'screen';
-  seg($('#txHow'), [['screen', '⬜ Экран'], ['torch', '🔦 Вспышка', dis], ['both', '🔦+⬜ Оба', dis]], txHow, v => { txHow = v; S.set('txHow', v); });
-  seg($('#txFar'), [['near', '🏠 Обычная'], ['far', '🌊 Далеко', txProto === 'color']], txProto === 'color' ? 'near' : txFar, v => { txFar = v; S.set('txFar', v); renderTx(); });
-  $('#txHint').textContent = txProto !== 'color' && txFar === 'far' ? '🌊 Вдвое медленнее, чтобы слабый огонёк успевали прочитать. Направьте свет точно на собеседника и обоприте телефон. Вспышка ярче экрана.' : txProto === 'color'
-    ? '⚡ Цветной код в 3 раза быстрее Морзе и почти без ошибок, но прочитать его может только Light Live на другом телефоне (вкладка «Принять» или «Чат»). Работает только экраном.'
-    : '📡 Морзе понимают люди и любые приёмники. Через вспышку передаётся помедленнее, чтобы не было ошибок.';
-  $('#txModes').innerHTML = MODES.filter(m => m.morse).map(m => `<button class="mode" data-id="${m.id}"><span class="ic">${m.ic}</span><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`).join('');
+  seg($('#txHow'), [['screen', '<svg class="i"><use href="#i-screen"/></svg> Экран'], ['torch', '<svg class="i"><use href="#i-torch"/></svg> Вспышка', dis], ['both', '<svg class="i"><use href="#i-both"/></svg> Оба', dis]], txHow, v => { txHow = v; S.set('txHow', v); });
+  seg($('#txFar'), [['near', 'Обычная'], ['far', 'Далеко', txProto === 'color']], txProto === 'color' ? 'near' : txFar, v => { txFar = v; S.set('txFar', v); renderTx(); });
+  $('#txHint').textContent = txProto !== 'color' && txFar === 'far' ? 'Вдвое медленнее, чтобы слабый огонёк успевали прочитать. Направьте свет точно на собеседника и обоприте телефон. Вспышка ярче экрана.' : txProto === 'color'
+    ? 'Цветной код в 3 раза быстрее Морзе и почти без ошибок, но прочитать его может только Light Live на другом телефоне (вкладка «Принять» или «Чат»). Работает только экраном.'
+    : 'Морзе понимают люди и любые приёмники. Через вспышку передаётся помедленнее, чтобы не было ошибок.';
+  $('#txSound').hidden = txProto === 'color';
+  $('#txModes').innerHTML = MODES.filter(m => m.morse).map(m => `<button class="mode" data-id="${m.id}">${lamp(m)}<b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`).join(''); window.lampScan?.();
 }
 $('#txModes').addEventListener('click', e => { const b = e.target.closest('.mode'); if (b) openSheet(modeById(b.dataset.id)); });
-$('#txGo').onclick = () => { const t = $('#txIn').value; if (!t.trim()) { toast('Напишите текст'); return; } sendLight(t, txProto, txHow, () => toast('✓ Передано'), txFar === 'far' ? FAR_SPEED : 1); };
+$('#txGo').onclick = () => { const t = $('#txIn').value; if (!t.trim()) { toast('Напишите текст'); return; } if (!checkText(t, txProto)) return;
+  guardFlash(protoRate(txProto), () => sendLight(t, txProto, txHow, ok => toast(ok ? '✓ Передано' : 'Передача прервана'), txFar === 'far' ? FAR_SPEED : 1)); };
 
 /* ===== чат светом ===== */
 const chat = { list: S.get('chat', []), how: S.get('chatHow', 'screen'), proto: S.get('chatProto', 'morse'), on: false };
+for (const m of chat.list) if (m.st === 'send') m.st = 'cut'; // приложение закрыли посреди передачи
 const saveChat = () => S.set('chat', chat.list.slice(-100));
 const hhmm = t => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 function renderChat() {
   const L = $('#chatList');
-  L.innerHTML = (chat.list.length ? '' : `<div class="chat-empty">💬<b>Чат светом</b>Напишите сообщение — телефон передаст его вспышками. Ответ собеседника появится здесь сам.</div>`)
-    + chat.list.map(m => `<div class="msg ${m.me ? 'me' : 'them'}"><div class="bubble">${esc(m.text)}<span class="meta">${m.proto === 'color' ? '⚡ ' : ''}${hhmm(m.t)}${m.me ? (m.st === 'send' ? ' · ⏳' : ' · ✓') : ''}</span></div></div>`).join('')
+  L.innerHTML = (chat.list.length ? '' : `<div class="chat-empty"><svg class="i"><use href="#i-chat"/></svg><b>Чат светом</b>Напишите сообщение — телефон передаст его вспышками. Ответ собеседника появится здесь сам.<small>Сообщения не зашифрованы: их прочтёт любой, кто видит свет.</small></div>`)
+    + chat.list.map(m => `<div class="msg ${m.me ? 'me' : 'them'}"><div class="bubble">${esc(m.text)}<span class="meta">${m.proto === 'color' ? 'цвет · ' : ''}${hhmm(m.t)}${m.me ? ({ send: ' · передаю…', cut: ' · прервано' }[m.st] || ' · ✓') : ''}</span></div></div>`).join('')
     + `<div class="msg them" id="chatGhost" hidden><div class="bubble ghost"></div></div>`;
   L.scrollTop = L.scrollHeight;
 }
 function renderChatSet() {
   const dis = noTorch();
   if (dis && chat.how === 'torch') chat.how = 'screen';
-  seg($('#chatHow'), [['screen', '🤳 Экраном'], ['torch', '🔦 Вспышкой', dis]], chat.how, v => { chat.how = v; S.set('chatHow', v); if (v === 'torch' && chat.proto === 'color') chat.proto = 'morse'; renderChatSet(); chatListen(); });
+  seg($('#chatHow'), [['screen', '<svg class="i"><use href="#i-screen"/></svg> Экраном'], ['torch', '<svg class="i"><use href="#i-torch"/></svg> Вспышкой', dis]], chat.how, v => { chat.how = v; S.set('chatHow', v); if (v === 'torch' && chat.proto === 'color') chat.proto = 'morse'; renderChatSet(); chatListen(); });
   if (Rx.far && chat.proto === 'color') chat.proto = 'morse'; // цвет далёкого огонька камера не различает
-  seg($('#chatProto'), [['morse', '📡 Морзе'], ['color', '⚡ Быстрый код', chat.how === 'torch' || Rx.far]], chat.proto, v => { chat.proto = v; S.set('chatProto', v); renderChatSet(); });
-  $('#chatHint').innerHTML = Rx.far ? '🌊 <b>Далеко:</b> передаю вдвое медленнее, ловлю слабый огонёк. Обведите его рамкой, телефон обоприте. ' + (chat.how === 'screen' ? 'Экран и фронтальная камера смотрят на собеседника.' : 'Вспышка и основная камера смотрят на собеседника.') + ' <a href="#" id="chatClear">Очистить чат</a>' : (chat.how === 'screen'
-    ? '🤳 Держите телефоны <b>экранами друг к другу</b> (20–60 см). Передаёт экран, принимает фронтальная камера.'
-    : '🔦 Направьте телефоны <b>задними камерами друг на друга</b>. Передаёт вспышка, принимает основная камера.')
-    + (chat.proto === 'color' ? ' ⚡ Быстрый код читает только Light Live.' : '') + ' <a href="#" id="chatClear">Очистить чат</a>';
+  seg($('#chatProto'), [['morse', '<svg class="i"><use href="#i-signal"/></svg> Морзе'], ['color', '<svg class="i"><use href="#i-bolt"/></svg> Быстрый код', chat.how === 'torch' || Rx.far]], chat.proto, v => { chat.proto = v; S.set('chatProto', v); renderChatSet(); });
+  $('#chatHint').innerHTML = Rx.far ? '<b>Далеко:</b> передаю вдвое медленнее, ловлю слабый огонёк. Обведите его рамкой, телефон обоприте. ' + (chat.how === 'screen' ? 'Экран и фронтальная камера смотрят на собеседника.' : 'Вспышка и основная камера смотрят на собеседника.') + ' <a href="#" id="chatClear">Очистить чат</a>' : (chat.how === 'screen'
+    ? 'Держите телефоны <b>экранами друг к другу</b> (20–60 см). Передаёт экран, принимает фронтальная камера.'
+    : 'Направьте телефоны <b>задними камерами друг на друга</b>. Передаёт вспышка, принимает основная камера.')
+    + (chat.proto === 'color' ? ' Быстрый код читает только Light Live.' : '') + ' <a href="#" id="chatClear">Очистить чат</a>';
   $('#chatClear').onclick = e => { e.preventDefault(); chat.list = []; saveChat(); renderChat(); };
 }
 function chatListen() {
@@ -463,14 +481,18 @@ function chatListen() {
 function chatSend() {
   const t = $('#chatIn').value.trim(); if (!t) return;
   if (sending) { toast('Дождитесь окончания передачи'); return; }
+  if (!checkText(t, chat.proto)) return;
+  guardFlash(protoRate(chat.proto), () => chatGo(t));
+}
+function chatGo(t) {
   $('#chatIn').value = '';
   const msg = { me: true, text: t, t: Date.now(), proto: chat.proto, st: 'send' };
   chat.list.push(msg); saveChat(); renderChat();
   // пока передаём — не слушаем, чтобы не принять собственный свет
   const torch = chat.how === 'torch';
   if (torch) Rx.stop(); else Rx.paused = true;
-  sendLight(t, chat.proto, chat.how, () => {
-    msg.st = 'ok'; saveChat(); renderChat();
+  sendLight(t, chat.proto, chat.how, ok => {
+    msg.st = ok ? 'ok' : 'cut'; saveChat(); renderChat();
     setTimeout(() => { Rx.paused = false; if (chat.on) chatListen(); }, 700);
   }, Rx.far ? FAR_SPEED : 1);
 }
@@ -489,9 +511,9 @@ Rx.render = function (force) {
   const r = this.L.view(this.stream ? this.now : performance.now()), g = $('#chatGhost');
   if (!g) return;
   const cs = ColorRx.sure && ColorRx.syms ? ccFix(ColorRx.syms) : null;
-  const s = cs ? '⚡ ' + ccDecode(cs.slice(0, cs.length - cs.length % 4)) + '…' // идёт цветной код — показываем буквы по мере приёма
+  const s = cs ? ccDecode(cs.slice(0, cs.length - cs.length % 4)) + '…' // идёт цветной код — показываем буквы по мере приёма
     : ((r.session || '') + (r.pending ? ' ' + pretty(r.pending) : '')).trim();
-  g.hidden = !s; if (s) { g.firstChild.textContent = '✍️ ' + s; }
+  g.hidden = !s; if (s) { g.firstChild.textContent = s; }
 };
 
 /* ===== камера: одна на «Принять» и «Чат» ===== */
@@ -568,7 +590,7 @@ Rx.far = S.get('rxFar', false);
 const renderFar = () => { $('#rxFar').classList.toggle('on', Rx.far); $('#rxFarHint').hidden = !Rx.far; };
 $('#rxFar').onclick = () => {
   Rx.far = !Rx.far; S.set('rxFar', Rx.far); renderFar(); restartRx(); renderChatSet();
-  toast(Rx.far ? '🌊 Далеко: ловим слабый огонёк. Обведите его рамкой, телефон обоприте' : 'Обычный приём — вблизи');
+  toast(Rx.far ? 'Далеко: ловим слабый огонёк. Обведите его рамкой, телефон обоприте' : 'Обычный приём — вблизи');
 };
 Rx.onSignal = q => { const t = ['нет сигнала', 'сигнал слабый', 'сигнал хороший'][q], el = $('#rxSig'); if (el.textContent !== t) { el.textContent = t; el.dataset.q = q; } };
 let morseSub = 'chat';
@@ -586,5 +608,7 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
 renderFar(); Rx.applyView(); renderArea(); renderModes(); renderTimers(); renderChat(); renderChatSet(); renderTx(); onMorseSub('chat', false);
 (() => { // незавершённый будильник после перезапуска приложения
   const p = S.get('pending', null);
-  if (p && modeById(p.id)) { if (p.at > Date.now()) schedule(p.id, p.at); else if (Date.now() - p.at < 10 * 60000) Engine.start(modeById(p.id)); else S.set('pending', null); }
+  if (!p || !modeById(p.id)) return;
+  if (p.at > Date.now()) { schedule(p.id, p.at); return; }
+  S.set('pending', null); if (Date.now() - p.at < 10 * 60000) Engine.start(modeById(p.id));
 })();

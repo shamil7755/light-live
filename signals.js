@@ -12,7 +12,7 @@ const sgAt = (pat, t) => { let T = 0; for (const p of pat) T += p[1]; let x = t 
 /* ===== база сигналов =====
    lamps: [[x%, рисунок, размер]] — огоньки на картинке; spec — по каким признакам узнаём:
    c цвета · t вид (st постоянный, fl вспышки, lfl длинные, iso поровну, oc затмения) · g группы · P период, с · rate вспышек в минуту · d длина вспышки · seq чередование цветов · w вес */
-const SG_CATS = { sky: ['✈️', 'Небо и аэродромы'], sea: ['⚓', 'Море, маяки и буи'], road: ['🚨', 'Спецслужбы и дорога'], sos: ['🆘', 'Просьба о помощи'], nat: ['🌌', 'Природа'] };
+const SG_CATS = { sky: [icon('plane'), 'Небо и аэродромы'], sea: [icon('anchor'), 'Море, маяки и буи'], road: [icon('car'), 'Спецслужбы и дорога'], sos: [icon('sos'), 'Просьба о помощи'], nat: [icon('moon'), 'Природа'] };
 const SIGNALS = [
   // ---- небо ----
   { id: 'beacon', cat: 'sky', ic: '✈️', name: 'Самолёт: красный маячок', txt: 'Красная вспышка сверху и снизу фюзеляжа. По правилам мигает 40–100 раз в минуту, а где видно сразу два огня — до 180.',
@@ -213,7 +213,7 @@ function sgText(o) {
   const every = `каждые ${sgNum(o.P, o.P < 10 ? 1 : 0)} с`, rate = `${Math.round(o.rate)} в минуту`;
   if (o.seq) return `Чередуются цвета: ${o.seq.map(C).join(' → ')}, цикл ${sgNum(o.P)} с`;
   const ad = C(o.c), A = ad[0].toUpperCase() + ad.slice(1);
-  if (o.t === 'oc') return `${A}: горит и на мгновение гаснет${o.g[0] > 1 ? ' ' + o.g[0] + ' раза' : ''}, ${every}`;
+  if (o.t === 'oc') return `${A}: горит и на мгновение гаснет${o.g[0] > 1 ? ' ' + o.g[0] + ' ' + sgPl(o.g[0], 'раз', 'раза', 'раз') : ''}, ${every}`;
   if (o.t === 'iso') return `${A}: свет и темнота поровну, ${o.rate > 20 ? rate : every}`;
   if (o.plus) return `${A}: ${o.g[0]} ${sgPl(o.g[0], 'вспышка', 'вспышки', 'вспышек')} и одна длинная, ${every}`;
   if (o.g && o.g.length > 1) return `${A}: вспышки группами ${o.g.join(' + ')}, ${every}`;
@@ -246,7 +246,7 @@ const Lh = {
   },
   near(km = 90) { return !this.db || !this.geo ? [] : this.db.map(x => [...x, this.dist(this.geo[0], this.geo[1], x[1], x[2])]).filter(x => x[5] < km).sort((a, b) => a[5] - b[5]).slice(0, 12); },
   text(ch) { const m = ch.match(/^([A-Za-z]+)(?:\(([^)]*)\))?(\+LFl)? ([WRGYB]+) ([\d.]+)$/); if (!m) return ch; const n = m[2] || '1', k = { R: 'красный', G: 'зелёный', W: 'белый', Y: 'жёлтый', B: 'синий' }, cols = [...m[4]].map(c => k[c]).join('/');
-    const what = m[1] === 'Iso' ? 'свет и темнота поровну' : m[1] === 'Oc' ? 'гаснет' + (n !== '1' ? ' ' + n + ' раза' : '') : m[1] === 'Mo' ? 'буква Морзе ' + n : (m[1] === 'LFl' ? 'длинных вспышек: ' : 'вспышек: ') + n; return `${cols}, ${what}, период ${m[5].replace('.', ',')} с`; },
+    const what = m[1] === 'Iso' ? 'свет и темнота поровну' : m[1] === 'Oc' ? 'гаснет' + (n !== '1' ? ' ' + n + (/^\d+$/.test(n) ? ' ' + sgPl(+n, 'раз', 'раза', 'раз') : '') : '') : m[1] === 'Mo' ? 'буква Морзе ' + n : (m[1] === 'LFl' ? 'длинных вспышек: ' : 'вспышек: ') + n; return `${cols}, ${what}, период ${m[5].replace('.', ',')} с`; },
 };
 
 /* ===== камера: цвет и яркость огня в рамке ===== */
@@ -331,7 +331,7 @@ const Ident = {
     const sec = cam ? (this.smp.length ? this.smp[this.smp.length - 1].t - this.smp[0].t : 0) : 0;
     const el = $('#idNow');
     if (!o.length) {
-      el.innerHTML = cam ? (Rx.stream ? `Наведите рамку на огонь${sec > 4 ? ' — пока его не вижу. Попробуйте зум или «🌊 Далеко»' : ''}` : 'Включите камеру и наведите рамку на огонь') : 'Держите кнопку, пока огонь светит';
+      el.innerHTML = cam ? (Rx.stream ? `Наведите рамку на огонь${sec > 4 ? ' — пока его не вижу. Попробуйте зум или «Далеко»' : ''}` : 'Включите камеру и наведите рамку на огонь') : 'Держите кнопку, пока огонь светит';
       $('#idOut').innerHTML = ''; this.sign(0); return;
     }
     el.innerHTML = o.slice(0, 4).map(x => `<div class="idl"><i style="background:${SG_COL[x.c || 'w'][0]}"></i><span>${sgText(x)}${sgIala(x) ? `<small>в морской записи: ${sgIala(x)}</small>` : ''}</span></div>`).join('');
@@ -339,13 +339,13 @@ const Ident = {
     // направление полёта по бортовым огням
     let h = ''; const blink = o.filter(x => x.t !== 'st'), red = o.some(x => x.c === 'r' && x.t === 'st'), gr = o.some(x => x.c === 'g' && x.t === 'st');
     const planeish = blink.some(x => x.rate >= 36 && x.rate <= 110 && 'rw'.includes(x.c));
-    if (planeish && (red || gr)) h += `<div class="idtip">✈️ Похоже на самолёт: видно ${red && gr ? 'оба бортовых огня — летит <b>на вас</b>' : red ? 'красный борт — летит <b>влево</b> от вас' : 'зелёный борт — летит <b>вправо</b> от вас'}.</div>`;
+    if (planeish && (red || gr)) h += `<div class="idtip">Похоже на самолёт: видно ${red && gr ? 'оба бортовых огня — летит <b>на вас</b>' : red ? 'красный борт — летит <b>влево</b> от вас' : 'зелёный борт — летит <b>вправо</b> от вас'}.</div>`;
     // азбука Морзе
     const main = blink.find(x => x.ev && x.ev.length >= 5 && (x.t === 'irr' || x.k >= 4));
     if (main) {
       const seg = []; main.ev.forEach((e, i) => { seg.push({ s: 1, d: e.d * 1000 }); const q = main.ev[i + 1]; if (q) seg.push({ s: 0, d: Math.max(1, (q.s - e.s - e.d) * 1000) }); });
       const m = decodeSegs(seg, mLang, 200, true).text.trim(), letters = m.replace(/[^\p{L}\p{N}]/gu, '');
-      if (letters.length >= 2 && !m.includes('?') && new Set(letters).size > 1 && !/^[ETIЕТИ ]+$/.test(m)) { const sos = /SOS|СОС/.test(m.replace(/\s/g, '')); h += `<div class="idtip${sos ? ' sos' : ''}">${sos ? '🆘 <b>Это SOS — просьба о помощи!</b> Звоните 112.' : `📡 Может быть азбука Морзе: <b>${esc(m)}</b>`}</div>`; }
+      if (letters.length >= 2 && !m.includes('?') && new Set(letters).size > 1 && !/^[ETIЕТИ ]+$/.test(m)) { const sos = /SOS|СОС/.test(m.replace(/\s/g, '')); h += `<div class="idtip${sos ? ' sos' : ''}">${sos ? '<b>Это SOS — просьба о помощи!</b> Звоните 112.' : `Может быть азбука Морзе: <b>${esc(m)}</b>`}</div>`; }
     }
     const seen = new Set(); let cards = [];
     for (const x of o.slice(0, 3)) for (const [sc, e] of sgMatch(x, where)) if (!seen.has(e.id)) { seen.add(e.id); cards.push([sc * (x.t === 'st' && blink.length ? .55 : 1) * (x.reps && x.reps < 2.2 ? .9 : 1), e, x]); }
@@ -354,8 +354,8 @@ const Ident = {
     const lx = blink.find(x => x.P >= 1.5);
     if (lx) {
       Lh.load();
-      const L = Lh.find(lx); if (L.length) h += `<div class="idlh"><b>${Lh.geo ? '🗼 Маяки рядом с таким почерком' : '🗼 Известные маяки с таким почерком'}</b>${L.map(x => `<div>${esc(x[0] || 'Без названия')}<small>${esc(x[3])}s${x[5] !== undefined ? ' · ' + Math.round(x[5]) + ' км' : ''}</small></div>`).join('')}</div>`;
-      else if (Lh.geo && Lh.db && (where === 'sea')) h += '<div class="idlh"><b>🗼 В радиусе 90 км маяка с таким почерком в базе нет</b></div>';
+      const L = Lh.find(lx); if (L.length) h += `<div class="idlh"><b>${Lh.geo ? 'Маяки рядом с таким почерком' : 'Известные маяки с таким почерком'}</b>${L.map(x => `<div>${esc(x[0] || 'Без названия')}<small>${esc(x[3])}s${x[5] !== undefined ? ' · ' + Math.round(x[5]) + ' км' : ''}</small></div>`).join('')}</div>`;
+      else if (Lh.geo && Lh.db && (where === 'sea')) h += '<div class="idlh"><b>В радиусе 90 км маяка с таким почерком в базе нет</b></div>';
     }
     if (blink.some(x => x.t === 'irr' || x.t === 'one') || (cards.length === 0 && blink.length)) h += `<p class="dim">Смотрю дальше${cam ? ` (${Math.round(sec)} с)` : ''}: нужны 2–3 повтора. У маяков период бывает до минуты.</p>`;
     $('#idOut').innerHTML = h;
@@ -379,13 +379,15 @@ Rx.ident = null;
 
 /* ===== карточки сигналов ===== */
 function sgCard(e, label) {
-  return `<button class="sgc" data-sg="${e.id}"><span class="sgl" data-lamp="${e.id}">${e.lamps.map(([x, , k], i) => `<i data-i="${i}" style="left:${x}%;--k:${k}"></i>`).join('')}</span><span class="sgt"><b>${e.ic} ${esc(e.name)}${label ? `<em>${label}</em>` : ''}</b><small>${esc(e.txt)}</small></span></button>`;
+  return `<button class="sgc" data-sg="${e.id}"><span class="sgl" data-lamp="${e.id}">${e.lamps.map(([x, , k], i) => `<i data-i="${i}" style="left:${x}%;--k:${k}"></i>`).join('')}</span><span class="sgt"><b>${esc(e.name)}${label ? `<em>${label}</em>` : ''}</b><small>${esc(e.txt)}</small></span></button>`;
 }
 /* огоньки на карточках мигают по-настоящему */
 function sgBlink(root) {
   const t = performance.now() / 1000;
   root.querySelectorAll('[data-lamp]').forEach(q => { const e = SIGNALS.find(s => s.id === q.dataset.lamp); if (!e) return; [...q.children].forEach((i, n) => { const c = sgAt(e.lamps[n][1], t) || ''; if (i.dataset.c !== c) { i.dataset.c = c; i.style.setProperty('--c', c ? SG_COL[c][0] : '#26262f'); i.classList.toggle('on', !!c); } }); });
 }
+/* сколько вспышек в секунду у сигнала */
+const sgRate = e => { const p = e.lamps[0][1], T = p.reduce((a, x) => a + x[1], 0); return p.filter(x => x[0]).length > 1 || p.length > 1 ? p.filter(x => x[0]).length / T : 0; };
 /* показать сигнал всем экраном */
 function sgShow(e) {
   const pat = (e.show ? sgPat(e.show) : e.lamps[0][1]);
@@ -393,20 +395,20 @@ function sgShow(e) {
 }
 function sgOpen(e) {
   const body = $('#dlgBody');
-  body.innerHTML = `<h2>${e.ic} ${esc(e.name)}</h2><span class="sgl big" data-lamp="${e.id}">${e.lamps.map(([x, , k], i) => `<i data-i="${i}" style="left:${x}%;--k:${k}"></i>`).join('')}</span><p>${esc(e.txt)}</p>
-    <p class="dim">${SG_CATS[e.cat][0]} ${SG_CATS[e.cat][1]}</p><div class="row gap"><button class="btn ghost" data-a="x">Закрыть</button><button class="btn" data-a="show">▶ Показать экраном</button></div>`;
-  body.onclick = ev => { const a = ev.target.dataset.a; if (!a) return; hideDlg(null); if (a === 'show') sgShow(e); };
+  body.innerHTML = `<h2>${esc(e.name)}</h2><span class="sgl big" data-lamp="${e.id}">${e.lamps.map(([x, , k], i) => `<i data-i="${i}" style="left:${x}%;--k:${k}"></i>`).join('')}</span><p>${esc(e.txt)}</p>
+    <p class="dim">${SG_CATS[e.cat][0]} ${SG_CATS[e.cat][1]}</p><div class="row gap"><button class="btn ghost" data-a="x">Закрыть</button><button class="btn" data-a="show">Показать экраном</button></div>`;
+  body.onclick = ev => { const a = ev.target.dataset.a; if (!a) return; hideDlg(null); if (a === 'show') guardFlash(sgRate(e), () => sgShow(e)); };
   showDlg(); sgWake();
 }
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-sg]'); if (b) sgOpen(SIGNALS.find(s => s.id === b.dataset.sg)); });
 
 /* ===== подвкладка «Что мигает» ===== */
-seg($('#idMode'), [['cam', '📷 Камерой'], ['tap', '👆 Отстучать']], 'cam', v => {
+seg($('#idMode'), [['cam', 'Камерой'], ['tap', 'Отстучать']], 'cam', v => {
   Ident.mode = v; Ident.reset(); $('#idCamBox').hidden = v !== 'cam'; $('#idTapBox').hidden = v !== 'tap';
   if (v === 'cam') Rx.start(); else Rx.stop();
   Ident.render();
 });
-seg($('#idWhere'), [['any', 'Не знаю'], ['sky', '✈️ В небе'], ['sea', '⚓ На воде'], ['road', '🚗 У дороги']], S.get('idWhere', 'any'), v => { S.set('idWhere', v); Ident.last = 0; Ident.tick(); });
+seg($('#idWhere'), [['any', 'Не знаю'], ['sky', 'В небе'], ['sea', 'На воде'], ['road', 'У дороги']], S.get('idWhere', 'any'), v => { S.set('idWhere', v); Ident.last = 0; Ident.tick(); });
 $('#idTapCols').innerHTML = [...SG_KEYS].map(c => `<button data-c="${c}" style="background:${SG_COL[c][0]}" class="${c === 'w' ? 'sel' : ''}" aria-label="${SG_COL[c][1]}"></button>`).join('');
 $('#idTapCols').onclick = e => { const c = e.target.dataset.c; if (!c) return; Ident.tapCol = c; $('#idTapCols').querySelectorAll('button').forEach(b => b.classList.toggle('sel', b === e.target)); };
 (() => {
@@ -417,13 +419,13 @@ $('#idTapCols').onclick = e => { const c = e.target.dataset.c; if (!c) return; I
 })();
 $('#idReset').onclick = () => { Ident.reset(); Ident.render(); };
 $('#idGeo').onclick = async () => {
-  if (Lh.geo) { Lh.geo = null; $('#idGeo').textContent = '📍 Маяки рядом'; $('#idGeoList').innerHTML = ''; return; }
-  if (!navigator.geolocation) { toast('⚠️ Телефон не сообщает местоположение'); return; }
-  $('#idGeo').textContent = '📍 Ищу…'; await Lh.load();
+  if (Lh.geo) { Lh.geo = null; $('#idGeo').textContent = 'Маяки рядом'; $('#idGeoList').innerHTML = ''; return; }
+  if (!navigator.geolocation) { toast('Телефон не сообщает местоположение'); return; }
+  $('#idGeo').textContent = 'Ищу…'; await Lh.load();
   navigator.geolocation.getCurrentPosition(p => {
-    Lh.geo = [p.coords.latitude, p.coords.longitude]; $('#idGeo').textContent = '📍 Рядом ✓'; Ident.last = 0;
-    const L = Lh.near(); $('#idGeoList').innerHTML = L.length ? `<div class="idlh"><b>🗼 Маяки в радиусе 90 км</b>${L.map(x => `<div>${esc(x[0] || 'Без названия')}<small>${esc(Lh.text(x[3]))} · ${Math.round(x[5])} км</small></div>`).join('')}</div>` : '<p class="dim">В радиусе 90 км маяков в базе нет.</p>';
-  }, () => { $('#idGeo').textContent = '📍 Маяки рядом'; toast('⚠️ Нет доступа к местоположению. Без него покажу только известные маяки'); }, { timeout: 12000, maximumAge: 600000 });
+    Lh.geo = [p.coords.latitude, p.coords.longitude]; $('#idGeo').textContent = 'Рядом ✓'; Ident.last = 0;
+    const L = Lh.near(); $('#idGeoList').innerHTML = L.length ? `<div class="idlh"><b>Маяки в радиусе 90 км</b>${L.map(x => `<div>${esc(x[0] || 'Без названия')}<small>${esc(Lh.text(x[3]))} · ${Math.round(x[5])} км</small></div>`).join('')}</div>` : '<p class="dim">В радиусе 90 км маяков в базе нет.</p>';
+  }, () => { $('#idGeo').textContent = 'Маяки рядом'; toast('Нет доступа к местоположению. Без него покажу только известные маяки'); }, { timeout: 12000, maximumAge: 600000 });
 };
 
 /* ===== справочник ===== */
@@ -438,13 +440,13 @@ $('#refSearch').addEventListener('input', renderRef); renderRef();
 {
   const prev = window.onMorseSub;
   window.onMorseSub = (v, listen = true) => {
-    if (Rx.ident && v !== 'id') { Rx.ident = null; Rx.stop(); Ident.reset(); $('#rxStart').textContent = '📷 Включить приёмник'; }
+    if (Rx.ident && v !== 'id') { Rx.ident = null; Rx.stop(); Ident.reset(); $('#rxStart').textContent = 'Включить приёмник'; }
     else if (v === 'id' && !Rx.ident) Rx.stop();
     prev(v, listen); sgWake();
     const tb = $('#mSub button.sel'), bar = $('#mSub'); if (tb) bar.scrollTo({ left: tb.offsetLeft - bar.offsetLeft - (bar.clientWidth - tb.offsetWidth) / 2, behavior: 'smooth' });
     if (v !== 'id') return;
     const cam = $('#cam'); $('#idCamSlot').appendChild(cam); cam.classList.remove('mini'); drawAim();
-    Rx.ident = Ident; Rx.facing = 'environment'; Rx.applyView(); Ident.reset(); Ident.render(); $('#rxStart').textContent = '📷 Включить камеру';
+    Rx.ident = Ident; Rx.facing = 'environment'; Rx.applyView(); Ident.reset(); Ident.render(); $('#rxStart').textContent = 'Включить камеру';
     if (Ident.mode === 'cam') Rx.start();
   };
 }

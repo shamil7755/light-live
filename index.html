@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Light Live</title>
 <meta name="theme-color" content="#0b0b10">
 <meta name="color-scheme" content="dark">
@@ -16,17 +17,60 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="i-torch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h10v3l-2 4v10a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V10L7 6zM7 6h10M12 13v3"/></symbol>
+<symbol id="i-screen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+<symbol id="i-both" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="9" height="16" rx="2"/><path d="M15.5 8.5 20 6M16 12h5M15.5 15.5 20 18"/></symbol>
+<symbol id="i-modes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c.8 4.8 3.2 7.2 8 8-4.8.8-7.2 3.2-8 8-.8-4.8-3.2-7.2-8-8 4.8-.8 7.2-3.2 8-8zM19 16.5v4M17 18.5h4"/></symbol>
+<symbol id="i-signal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M8 16a5.7 5.7 0 0 1 0-8M16 8a5.7 5.7 0 0 1 0 8M5 19a10 10 0 0 1 0-14M19 5a10 10 0 0 1 0 14"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H10l-5 4v-4H4z"/></symbol>
+<symbol id="i-tx" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 8l4-4 4 4M5 14v5h14v-5"/></symbol>
+<symbol id="i-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.3"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></symbol>
+<symbol id="i-rotate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v5h-5M4 19v-5h5"/><path d="M19.5 10A8 8 0 0 0 6 6.5L4 9M4.5 14A8 8 0 0 0 18 17.5l2-2.5"/></symbol>
+<symbol id="i-rotlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="11" width="8" height="6" rx="1.2"/><path d="M10 11V9.5a2 2 0 0 1 4 0V11M4 12a8 8 0 0 1 14-5.3M20 12A8 8 0 0 1 6 17.3"/></symbol>
+<symbol id="i-land" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M8 12h8M10 10l-2 2 2 2M14 10l2 2-2 2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+<symbol id="i-unlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.7-1.5"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/></symbol>
+<symbol id="i-starf" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/></symbol>
+<symbol id="i-sound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></symbol>
+<symbol id="i-mute" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 10l5 5M21 10l-5 5"/></symbol>
+<symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="m8.2 10.8 6.6-3.6M8.2 13.2l6.6 3.6"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></symbol>
+<symbol id="i-sos" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.5 20h19zM12 10v4.5M12 17.2v.1"/></symbol>
+<symbol id="i-people" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20v-6M8 20v-9M13 20v-6M18 20v-9M3 10V9M8 7V6M13 10V9M18 7V6M22 20H2"/></symbol>
+<symbol id="i-plane" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c1.2 0 1.5 1.5 1.5 3v3.5l7 4V15.5l-7-2V18l2 1.5V21L12 20l-3.5 1v-1.5l2-1.5v-4.5l-7 2V13.5l7-4V6c0-1.5.3-3 1.5-3z"/></symbol>
+<symbol id="i-anchor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5.5" r="2"/><path d="M12 7.5V20M8.5 11h7M4.5 13a7.5 7.5 0 0 0 15 0"/></symbol>
+<symbol id="i-car" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17v-4l2-5h12l2 5v4zM4 13h16M7 17v2M17 17v2M10 5h4"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+<symbol id="i-wave" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9c3-3 6-3 9 0s6 3 9 0M3 15c3-3 6-3 9 0s6 3 9 0"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8.2 8.3 20 16M8.2 15.7 20 8"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12 20 4l-5 16-3.5-6.5z"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-battery" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="15" height="9" rx="2"/><path d="M21 11v3M6 11v3M9 11v3"/></symbol>
+<symbol id="i-install" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10M8 10.5l4 4 4-4M5 19h14"/></symbol>
+<symbol id="i-panel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 15h16"/></symbol>
+<symbol id="i-vib" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="4" width="8" height="16" rx="1.5"/><path d="M4.5 9v6M19.5 9v6"/></symbol>
+<symbol id="i-tap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12V6a1.7 1.7 0 0 1 3.4 0v5l5 1.5c1 .3 1.6 1.2 1.4 2.3L18 20h-7l-4.5-5c-1-1.3.8-3 2.5-1.5z"/></symbol></defs></svg>
 <main>
   <!-- ВСПЫШКА -->
   <section id="tab-torch" class="tab active">
     <header><h1>Фонарик</h1><span id="batChip" class="chip" hidden></span></header>
     <div class="area" id="torchArea">
       <div class="beam" id="beam"></div>
-      <div class="meter"><div id="torchMeter"></div></div>
-      <button id="torchBtn" class="power" aria-label="Вкл/выкл">⏻</button>
-      <div class="pct" id="torchPct">100%</div>
-      <p class="hint" id="torchHint">Тап по кнопке или двойной тап — вкл/выкл</p>
+      <button id="torchBtn" class="power" aria-label="Включить или выключить вспышку"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3.5v8M7 6.5a8 8 0 1 0 10 0"/></svg></button>
+      <p class="hint" id="torchHint">Нажмите кнопку — вкл/выкл</p>
       <p class="countdown" id="torchCountdown"></p>
+    </div>
+    <div class="quick">
+      <button id="qSos" class="sosb"><svg class="i"><use href="#i-sos"/></svg><span>SOS</span></button>
+      <button id="qStrobe"><svg class="i"><use href="#i-bolt"/></svg><span>Строб</span></button>
+      <button id="qConc"><svg class="i"><use href="#i-people"/></svg><span>Концерт</span></button>
+      <button id="qTimer"><svg class="i"><use href="#i-clock"/></svg><span id="qTimerV">Таймер</span></button>
     </div>
   </section>
 
@@ -35,16 +79,13 @@
     <header><h1>Свет экрана</h1></header>
     <div class="area" id="screenArea">
       <div class="phone" id="phonePrev"><div class="orb" id="orb"></div></div>
-      <button class="btn ghost small" id="areaBtn">✂️ Область света: <b id="areaName">весь экран</b></button>
-      <div class="pct" id="screenPct">100%</div>
-      <p class="hint">Двойной тап — включить свет<br>Свайп вверх/вниз — яркость</p>
-      <div class="colors" id="colors"></div>
-      <div class="rgb" id="rgbBox">
-        <div><b style="color:#ff4d4d">R</b><input type="range" id="rR" min="0" max="255"><span id="vR"></span></div>
-        <div><b style="color:#4dff7a">G</b><input type="range" id="rG" min="0" max="255"><span id="vG"></span></div>
-        <div><b style="color:#4d8aff">B</b><input type="range" id="rB" min="0" max="255"><span id="vB"></span></div>
+      <div class="scrside">
+        <div class="pct" id="screenPct">100%</div>
+        <p class="hint">Двойной тап — включить свет<br>Свайп вверх или вниз — яркость</p>
+        <div class="colors" id="colors"></div>
+        <button class="btn ghost small" id="areaBtn"><svg class="i"><use href="#i-scissors"/></svg> Область света: <b id="areaName">весь экран</b></button>
+        <p class="note">Яркость самого телефона поднимите до максимума: сайт не может менять её сам.</p>
       </div>
-      <p class="note">Совет: выкрутите системную яркость телефона на максимум — сайт не может менять её сам.</p>
     </div>
   </section>
 
@@ -52,7 +93,7 @@
   <section id="tab-modes" class="tab">
     <header><h1>Режимы</h1></header>
     <div class="scroll">
-      <input type="search" id="modeSearch" class="search" placeholder="🔍 Поиск режима…" autocomplete="off">
+      <input type="search" id="modeSearch" class="search" placeholder="Поиск режима" autocomplete="off">
       <button id="lastBtn" class="last" hidden></button>
       <div id="modeList"></div>
     </div>
@@ -62,6 +103,7 @@
   <section id="tab-morse" class="tab">
     <header><h1>Сигналы</h1><div class="seg mini" id="mLang"><button data-v="ru" class="sel">RU</button><button data-v="en">EN</button></div></header>
     <div class="seg subtabs" id="mSub"></div>
+    <div class="seg subsub" id="mSub2" hidden></div>
     <div class="scroll">
       <div id="m-chat" class="msub">
         <div class="chatset">
@@ -72,18 +114,19 @@
         <div class="chatlist" id="chatList"></div>
         <div class="chatin">
           <input type="text" id="chatIn" placeholder="Сообщение…" maxlength="200" autocomplete="off">
-          <button class="send" id="chatSend" aria-label="Отправить">➤</button>
+          <button class="send" id="chatSend" aria-label="Отправить"><svg class="i"><use href="#i-send"/></svg></button>
         </div>
         <p class="dim" id="chatHint"></p>
       </div>
       <div id="m-tx" class="msub" hidden>
         <div class="card">
-          <h3>📤 Передать текст светом</h3>
+          <h3>Передать текст светом</h3>
           <input type="text" id="txIn" class="search" placeholder="Текст для передачи…" maxlength="200" autocomplete="off">
           <label class="lbl">Способ</label><div class="seg" id="txProto"></div>
           <label class="lbl">Чем светить</label><div class="seg" id="txHow"></div>
           <label class="lbl">Скорость</label><div class="seg" id="txFar"></div>
-          <button class="btn" id="txGo">▶ Передать</button>
+          <label class="row soundrow" id="txSound"><span><svg class="i"><use href="#i-sound"/></svg> Звук Морзе вместе со светом</span><input type="checkbox" data-sound></label>
+          <button class="btn" id="txGo">Передать</button>
           <p class="dim" id="txHint"></p>
         </div>
         <div class="cat">Готовые сигналы</div>
@@ -95,10 +138,10 @@
           <video id="rxVideo" playsinline muted autoplay></video>
           <div class="aim" id="rxAim"><i></i><i></i><i></i><i></i></div>
           <div class="rxlamp" id="rxLamp"></div>
-          <button id="rxStart" class="btn camstart">📷 Включить приёмник</button>
-          <button id="rxFlip" class="flip" aria-label="Сменить камеру">🔄</button>
+          <button id="rxStart" class="btn camstart">Включить приёмник</button>
+          <button id="rxFlip" class="flip" aria-label="Сменить камеру"><svg class="i"><use href="#i-rotate"/></svg></button>
           <span id="rxSig" class="rxsig" data-q="0"></span>
-          <button id="rxFar" class="pill left">🌊 Далеко</button>
+          <button id="rxFar" class="pill left"><svg class="i"><use href="#i-wave"/></svg> Далеко</button>
           <button id="rxZoom" class="pill right" aria-label="Сбросить зум">1,0×</button>
         </div>
         <div class="levelbar"><div id="rxLevel"></div><i id="rxThr"></i></div>
@@ -106,7 +149,7 @@
         <div class="rxtext" id="rxText"></div>
         <div class="row gap"><button class="btn ghost" id="rxClear">Очистить</button><button class="btn ghost" id="rxCopy">Копировать</button><button class="btn ghost" id="rxStop">Стоп</button></div>
         <p class="dim"><b>Рамка:</b> двигайте пальцем, тяните за углы, тапните по огоньку — рамка встанет на него, двойной тап — вернуть. Чем она меньше, тем меньше мешает чужой свет. <b>Зум:</b> двумя пальцами, тап по «1,0×» — сброс.</p>
-        <p class="dim" id="rxFarHint" hidden>🌊 <b>Далеко:</b> для слабого огонька в темноте. Передавать Морзе в режиме «Далеко», принимать с опоры. В рамке не должно быть фонарей и луны: они ярче сигнала. Это не замена спасательным средствам.</p>
+        <p class="dim" id="rxFarHint" hidden><b>Далеко:</b> для слабого огонька в темноте. Передавать Морзе в режиме «Далеко», принимать с опоры. В рамке не должно быть фонарей и луны: они ярче сигнала. Это не замена спасательным средствам.</p>
         <p class="dim">Наведите жёлтую рамку на мигающий свет и держите телефон неподвижно. Когда свет попадает в рамку, загорается жёлтый кружок в углу. Скорость и точки/тире определяются сами, первые буквы уточняются через пару секунд. Работает и при свете, но телефон лучше опереть: от дрожания рук появляются ошибки.</p>
       </div>
       <div id="m-id" class="msub" hidden>
@@ -114,19 +157,19 @@
         <div id="idCamBox"><div id="idCamSlot"></div></div>
         <div id="idTapBox" hidden>
           <div class="tkcols" id="idTapCols"></div>
-          <button class="tappad" id="idPad">👆<b>Держите, пока огонь светит</b><small>цвет выберите сверху, повторите рисунок 2–3 раза</small></button>
+          <button class="tappad" id="idPad"><svg class="i"><use href="#i-tap"/></svg><b>Держите, пока огонь светит</b><small>цвет выберите сверху, повторите рисунок 2–3 раза</small></button>
         </div>
         <canvas id="idLine"></canvas>
         <div class="idnow" id="idNow"></div>
         <div id="idOut"></div>
         <label class="lbl">Где вы видите огонь?</label><div class="seg" id="idWhere"></div>
-        <div class="row gap"><button class="btn ghost" id="idReset">Сначала</button><button class="btn ghost" id="idGeo">📍 Маяки рядом</button></div>
+        <div class="row gap"><button class="btn ghost" id="idReset">Сначала</button><button class="btn ghost" id="idGeo">Маяки рядом</button></div>
         <div id="idGeoList"></div>
-        <p class="dim">Обведите рамкой один огонь и держите телефон ровно: чем меньше лишнего света, тем точнее. Далёкий огонёк — зум и «🌊 Далеко». Местоположение нужно только чтобы найти маяки поблизости, оно никуда не отправляется.</p>
+        <p class="dim">Обведите рамкой один огонь и держите телефон ровно: чем меньше лишнего света, тем точнее. Далёкий огонёк — зум и «Далеко». Местоположение нужно только чтобы найти маяки поблизости, оно никуда не отправляется.</p>
         <p class="dim">Это подсказка, а не навигационный прибор: по одному огню бывает несколько ответов.</p>
       </div>
       <div id="m-ref" class="msub" hidden>
-        <input type="search" id="refSearch" class="search" placeholder="🔍 Самолёт, маяк, скорая, буй…" autocomplete="off">
+        <input type="search" id="refSearch" class="search" placeholder="Самолёт, маяк, скорая, буй…" autocomplete="off">
         <div id="refList"></div>
         <p class="dim">Огоньки на карточках мигают в настоящем ритме. Правила в странах отличаются; маяки — из открытой базы Wikidata.</p>
       </div>
@@ -143,14 +186,14 @@
           <p class="dim" id="decAlt"></p>
         </div>
         <div id="decTap" hidden>
-          <button class="tappad" id="tapPad">👆<b>Нажимайте в ритм вспышек</b><small>короткое нажатие — точка, длинное — тире.<br>Паузы между буквами и словами определятся сами.</small></button>
+          <button class="tappad" id="tapPad"><svg class="i"><use href="#i-tap"/></svg><b>Нажимайте в ритм вспышек</b><small>короткое нажатие — точка, длинное — тире.<br>Паузы между буквами и словами определятся сами.</small></button>
           <div class="rxcur" id="tapCur">&nbsp;</div>
           <div class="rxtext" id="tapText"></div>
           <div class="row gap"><button class="btn ghost" id="tapClear">Очистить</button><button class="btn ghost" id="tapCopy">Копировать</button></div>
         </div>
       </div>
       <div id="m-abc" class="msub" hidden>
-        <p class="dim">Нажмите на букву — она мигнёт и провибрирует своим кодом. Точка — 1 единица, тире — 3, пауза между буквами — 3, между словами — 7.</p>
+        <p class="dim">Нажмите на букву — она мигнёт, прозвучит и провибрирует своим кодом. Точка — 1 единица, тире — 3, пауза между буквами — 3, между словами — 7.</p>
         <div class="abc" id="abcGrid"></div>
       </div>
     </div>
@@ -161,43 +204,46 @@
     <header><h1>Настройки</h1></header>
     <div class="scroll">
       <div class="card">
-        <h3>⏱ Автовыключение</h3>
+        <h3><svg class="i"><use href="#i-clock"/></svg> Автовыключение</h3>
         <div class="seg" id="timerSeg"></div>
       </div>
+      <div class="card">
+        <label class="row"><span><svg class="i"><use href="#i-sound"/></svg> Звук Морзе вместе со светом</span><input type="checkbox" data-sound></label>
+      </div>
       <div class="card" id="vibCard">
-        <label class="row"><span>📳 Вибрация в такт миганию</span><input type="checkbox" id="vibChk"></label>
+        <label class="row"><span><svg class="i"><use href="#i-vib"/></svg> Вибрация в такт миганию</span><input type="checkbox" id="vibChk"></label>
       </div>
       <div class="card">
-        <h3>🔋 Батарея</h3>
+        <h3><svg class="i"><use href="#i-battery"/></svg> Батарея</h3>
         <p id="batInfo">Браузер не сообщает уровень заряда.</p>
       </div>
       <div class="card">
-        <h3>🔦 Вспышка камеры</h3>
+        <h3><svg class="i"><use href="#i-torch"/></svg> Вспышка камеры</h3>
         <p id="torchInfo"></p>
       </div>
       <div class="card">
-        <h3>📐 Нижняя панель</h3>
+        <h3><svg class="i"><use href="#i-panel"/></svg> Нижняя панель</h3>
         <label class="row"><span>Отступ снизу: <b id="npV">авто</b></span><button class="k" id="npAuto" type="button">Сбросить</button></label>
         <input type="range" id="npIn" min="0" max="40" step="1" aria-label="Отступ снизу">
         <p class="dim" id="scrInfo"></p>
       </div>
       <div class="card">
-        <h3>📲 Установка на экран «Домой»</h3>
+        <h3><svg class="i"><use href="#i-install"/></svg> Установка на экран «Домой»</h3>
         <p><b>iPhone (Safari):</b> кнопка «Поделиться» <span class="k">⬆︎</span> → «На экран „Домой“» → «Добавить».</p>
         <p><b>Android (Chrome):</b> меню <span class="k">⋮</span> → «Добавить на главный экран» / «Установить приложение».</p>
         <p id="installState" class="dim"></p>
       </div>
-      <p class="dim center">Light Live v8 · работает офлайн</p>
+      <p class="dim center" id="ver"></p>
     </div>
   </section>
 </main>
 
 <nav>
-  <button data-tab="torch" class="active"><span>🔦</span>Вспышка</button>
-  <button data-tab="screen"><span>⬜</span>Экран</button>
-  <button data-tab="modes"><span>✨</span>Режимы</button>
-  <button data-tab="morse"><span>📡</span>Сигналы</button>
-  <button data-tab="more"><span>⚙️</span>Ещё</button>
+  <button data-tab="torch" class="active"><span><svg class="i"><use href="#i-torch"/></svg></span>Вспышка</button>
+  <button data-tab="screen"><span><svg class="i"><use href="#i-screen"/></svg></span>Экран</button>
+  <button data-tab="modes"><span><svg class="i"><use href="#i-modes"/></svg></span>Режимы</button>
+  <button data-tab="morse"><span><svg class="i"><use href="#i-signal"/></svg></span>Сигналы</button>
+  <button data-tab="more"><span><svg class="i"><use href="#i-gear"/></svg></span>Ещё</button>
 </nav>
 
 <!-- Полноэкранная сцена света -->
@@ -214,9 +260,10 @@
     </div>
     <div class="stage-foot ctl">
       <div class="stage-bottom">
-        <button id="rotBtn" class="round" aria-label="Поворот экрана">🔄</button>
-        <button id="lockBtn" class="round">🔓</button>
-        <button id="stopBtn" class="round stop">■</button>
+        <button id="rotBtn" class="round" aria-label="Поворот экрана"><svg class="i"><use href="#i-rotate"/></svg></button>
+        <button id="soundBtn" class="round" data-sound aria-label="Звук Морзе" hidden></button>
+        <button id="lockBtn" class="round" aria-label="Блокировка касаний"><svg class="i"><use href="#i-unlock"/></svg></button>
+        <button id="stopBtn" class="round stop" aria-label="Выключить"><svg class="i"><use href="#i-stop"/></svg></button>
       </div>
       <p id="stageHint">Двойной тап — выключить · свайп — яркость</p>
     </div>
@@ -226,18 +273,63 @@
 <!-- Шторка запуска режима -->
 <div id="sheet" hidden>
   <div class="sheet-body">
-    <div class="sheet-head"><span id="shIc"></span><div><h2 id="shName"></h2><p id="shDesc"></p></div><button id="shFav" class="fav">☆</button></div>
+    <div class="sheet-head"><span id="shIc"></span><div><h2 id="shName"></h2><p id="shDesc"></p></div><button id="shFav" class="fav" aria-label="Закрепить"></button></div>
     <div id="shParam"></div>
     <div id="shSpeedWrap"><label>Скорость <b id="shSpeedV">1×</b></label><input type="range" id="shSpeed" min="0.25" max="3" step="0.25" value="1"></div>
     <div id="shTargetWrap"><label>Чем светить</label><div class="seg" id="shTarget"></div></div>
     <label>Автовыключение</label><div class="seg" id="shTimer"></div>
-    <div class="sheet-actions"><button id="shCancel" class="btn ghost">Отмена</button><button id="shSched" class="btn ghost" title="Таймер или будильник">⏰</button><button id="shStart" class="btn">▶ Старт</button></div>
+    <div class="sheet-actions"><button id="shCancel" class="btn ghost">Отмена</button><button id="shSched" class="btn ghost" aria-label="Включить позже, по времени"><svg class="i"><use href="#i-clock"/></svg></button><button id="shStart" class="btn">Старт</button></div>
   </div>
+</div>
+
+<!-- Свой цвет -->
+<div id="colSheet" class="over" hidden>
+  <div class="sheet-body">
+    <div class="sheet-head"><h2>Свой цвет</h2></div>
+    <label class="colsw" id="colSw"><span>Палитра</span><input type="color" id="pickIn" aria-label="Выбрать цвет"></label>
+    <div class="rgb" id="rgbBox">
+      <div><b style="color:#ff4d4d">R</b><input type="range" id="rR" min="0" max="255" aria-label="Красный"><span id="vR"></span></div>
+      <div><b style="color:#4dff7a">G</b><input type="range" id="rG" min="0" max="255" aria-label="Зелёный"><span id="vG"></span></div>
+      <div><b style="color:#4d8aff">B</b><input type="range" id="rB" min="0" max="255" aria-label="Синий"><span id="vB"></span></div>
+    </div>
+    <div class="sheet-actions"><button id="colOk" class="btn">Готово</button></div>
+  </div>
+</div>
+
+<!-- Концерт: общий свет -->
+<div id="conc" hidden>
+  <header><h1>Концерт</h1><button id="concX" class="xbtn" aria-label="Закрыть"><svg class="i"><use href="#i-x"/></svg></button></header>
+  <div class="scroll">
+    <p class="concinv" id="concJoined" hidden>Вас позвали в общий свет. Прибавьте яркость экрана и нажмите «Светить вместе».</p>
+    <div id="concView"></div>
+    <div class="card conccode">
+      <canvas id="concQr" role="img" aria-label="QR-код для подключения"></canvas>
+      <div><small>Код концерта</small><b id="concCode"></b><span id="concWhat"></span><button class="btn ghost small" id="concShare"><svg class="i"><use href="#i-share"/></svg> Позвать</button></div>
+    </div>
+    <p class="dim">Остальные наводят камеру на QR-код, открывают ссылку или вводят код ниже. Подключиться можно в любой момент. Перед концертом откройте приложение заранее: в толпе связи может не быть.</p>
+    <input type="text" id="concIn" class="search" placeholder="Ввести чужой код" maxlength="9" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="Код концерта">
+    <button id="concClock" class="concclock"></button>
+    <div class="card" id="concSecBox"><label class="lbl">Мой сектор</label><div class="seg" id="concSec"></div></div>
+    <div class="card"><label class="lbl">Чем светить</label><div class="seg" id="concHow"></div></div>
+    <details class="fold" id="concSet"><summary>Рисунок, цвет и темп</summary><div class="concset">
+      <div class="concfx" id="concFx"></div>
+      <label class="lbl">Цвета</label><div class="concpal" id="concPal"></div>
+      <label class="lbl">Темп: <b id="concBpmV"></b> ударов в минуту</label><input type="range" id="concBpm" min="40" max="180" step="1" aria-label="Темп">
+      <button class="conctap" id="concTap"><b>Стучите в такт музыке</b><small id="concTapV">нужно хотя бы 4 удара</small></button>
+      <label class="lbl">На сколько секторов поделить зал</label><div class="seg" id="concN"></div>
+      <p class="dim">После любой правки код меняется: сначала настройте, потом зовите людей.</p>
+    </div></details>
+    <details class="fold"><summary>Телефон спешит или отстаёт</summary><div class="concset">
+      <label class="lbl">Сдвиг: <b id="concNudgeV"></b></label><input type="range" id="concNudge" min="-300" max="300" step="10" aria-label="Сдвиг">
+      <p class="dim">Отстаёт от соседей — вправо, спешит — влево. Вспышка обычно чуть запаздывает против экрана.</p>
+    </div></details>
+  </div>
+  <div class="concgo"><button class="btn" id="concGo">Светить вместе</button></div>
 </div>
 
 <div id="dlg" hidden><div class="dlg-body" id="dlgBody"></div></div>
 <div id="waitBox" hidden>
-  <div class="wait-ic" id="waitIc">⏰</div>
+  <div class="wait-ic" id="waitIc"></div>
   <div class="wait-name" id="waitName"></div>
   <div class="wait-time" id="waitTime">00:00</div>
   <div class="wait-at" id="waitAt"></div>
@@ -258,6 +350,8 @@
 <script src="app.js"></script>
 <script src="ticker.js"></script>
 <script src="extra.js"></script>
+<script src="concert.js"></script>
 <script src="signals.js"></script>
+<script src="preview.js"></script>
 </body>
 </html>
